@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -43,7 +42,7 @@ class SetupActivity : Activity() {
             setPadding(0, px(12), 0, px(6))
         }
 
-        box.addView(title("CDDA 专用半透明悬浮键盘 2.3（稳定版）", 19f))
+        box.addView(title("CDDA 专用半透明悬浮键盘 2.4", 19f))
 
         box.addView(Button(this).apply {
             text = "1. 去系统设置启用【CDDA悬浮键盘】"
@@ -61,7 +60,7 @@ class SetupActivity : Activity() {
         })
 
         box.addView(Button(this).apply {
-            text = "3. 授予【悬浮窗权限】（开启悬浮切换小球用）"
+            text = "3. 授予【悬浮窗权限】（点小灰球无误触开关键盘）"
             setOnClickListener {
                 if (Settings.canDrawOverlays(this@SetupActivity)) {
                     Toast.makeText(this@SetupActivity, "悬浮窗权限已开启！", Toast.LENGTH_SHORT).show()
@@ -80,24 +79,25 @@ class SetupActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
         }
         switchRow.addView(Button(this).apply {
-            text = "开启悬浮切换小球"
+            text = "开启悬浮开关球"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 if (!Settings.canDrawOverlays(this@SetupActivity)) {
                     Toast.makeText(this@SetupActivity, "请先点第 3 步授予悬浮窗权限", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                val svc = Intent(this@SetupActivity, FloatingSwitcherService::class.java)
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
-                Toast.makeText(this@SetupActivity, "悬浮切换球已开启（长按小球可关闭）", Toast.LENGTH_SHORT).show()
+                prefs.edit().putBoolean("ball_mode", true).apply()
+                FloatingSwitcherService.sendAction(this@SetupActivity, FloatingSwitcherService.ACTION_SHOW_BALL)
+                Toast.makeText(this@SetupActivity, "悬浮开关球已开启（长按小球关闭）", Toast.LENGTH_SHORT).show()
             }
         })
         switchRow.addView(Button(this).apply {
-            text = "关闭悬浮小球"
+            text = "关闭悬浮球"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
+                prefs.edit().putBoolean("ball_mode", false).apply()
                 stopService(Intent(this@SetupActivity, FloatingSwitcherService::class.java))
-                Toast.makeText(this@SetupActivity, "悬浮切换球已关闭", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@SetupActivity, "悬浮开关球已关闭", Toast.LENGTH_SHORT).show()
             }
         })
         box.addView(switchRow)
@@ -207,14 +207,14 @@ class SetupActivity : Activity() {
         box.addView(btnRow)
 
         box.addView(Button(this).apply {
-            text = "重置悬浮窗位置回右下角"
+            text = "重置悬浮窗位置回默认角落"
             setOnClickListener {
                 prefs.edit().remove("pos_tx").remove("pos_ty").apply()
                 Toast.makeText(this@SetupActivity, "位置已重置", Toast.LENGTH_SHORT).show()
             }
         })
 
-        box.addView(title("点击下面测试框试用："))
+        box.addView(title("点击下面测试框试用（点 ✕ 缩成小球，点小球重新弹出）："))
         box.addView(EditText(this).apply {
             hint = "点这里呼出键盘测试..."
             setTextColor(Color.WHITE)
