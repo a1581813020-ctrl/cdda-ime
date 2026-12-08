@@ -1,17 +1,13 @@
 package com.cdda.floatingkeyboard
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.os.Build
+import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -23,7 +19,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 
 class CddaImeService : InputMethodService() {
 
@@ -31,13 +26,10 @@ class CddaImeService : InputMethodService() {
     private var heightSpacer: View? = null
     private var floatingPanel: LinearLayout? = null
     private var dragCircle: View? = null
-    private var btnVoice: TextView? = null
 
     private var shiftOn = false
     private var numMode = false
     private var rightNumpadMode = false
-    private var isListening = false
-    private var speechRecognizer: SpeechRecognizer? = null
 
     private val mainKeyViews = mutableListOf<Pair<TextView, KeyDef>>()
     private val rightKeyViews = mutableListOf<Pair<TextView, RightKeyDef>>()
@@ -79,7 +71,6 @@ class CddaImeService : InputMethodService() {
         }
         rootContainer = root
 
-        // 隐形撑高条：解决系统强制 WRAP_CONTENT 导致无法上下大范围拖动的问题
         val spacer = View(this).apply {
             isClickable = false
             isFocusable = false
@@ -94,7 +85,7 @@ class CddaImeService : InputMethodService() {
         }
         floatingPanel = panel
 
-        // 极简顶部栏：深色圆点拖动 + 中间可拖空白 + 语音 + 切输入法 + 收起
+        // 顶部栏：深色圆点拖动 + 透明可拖空白 + 切输入法(🌐) + 收起(✕)
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -117,22 +108,17 @@ class CddaImeService : InputMethodService() {
         }
         header.addView(dragSpacer)
 
-        val voiceBtn = TextView(this).apply {
-            text = "🎤"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(px(8), 0, px(8), 0)
-            setOnClickListener { toggleVoiceInput() }
-        }
-        btnVoice = voiceBtn
-        header.addView(voiceBtn)
-
         val switchBtn = TextView(this).apply {
             text = "🌐"
             textSize = 12f
             gravity = Gravity.CENTER
             setPadding(px(8), 0, px(8), 0)
             setOnClickListener {
+                // 若已授权悬浮窗权限，自动开启悬浮切换球方便随时切回来
+                if (Settings.canDrawOverlays(this@CddaImeService)) {
+                    val svc = Intent(this@CddaImeService, FloatingSwitcherService::class.java)
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
+                }
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showInputMethodPicker()
             }
@@ -145,15 +131,11 @@ class CddaImeService : InputMethodService() {
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#CCCCCC"))
             setPadding(px(8), 0, px(4), 0)
-            setOnClickListener {
-                stopVoiceInput()
-                requestHideSelf(0)
-            }
+            setOnClickListener { requestHideSelf(0) }
         }
         header.addView(btnHide)
         panel.addView(header)
 
-        // 全屏范围拖动逻辑
         var downRawX = 0f
         var downRawY = 0f
         var startTx = 0f
@@ -190,7 +172,7 @@ class CddaImeService : InputMethodService() {
         circle.setOnTouchListener(dragTouchListener)
         dragSpacer.setOnTouchListener(dragTouchListener)
 
-        // 最上方一排：8 个自定义按键
+        // 顶部 8 个自定义按键
         customKeyViews.clear()
         val customRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -220,7 +202,6 @@ class CddaImeService : InputMethodService() {
         }
         panel.addView(customRow)
 
-        // 主体区域：左侧正常键盘 + 空隙 + 右侧小键盘/方向键区
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -395,13 +376,6 @@ class CddaImeService : InputMethodService() {
         refreshKeys()
     }
 
-    override fun onDestroy() {
-        stopVoiceInput()
-        speechRecognizer?.destroy()
-        speechRecognizer = null
-        super.onDestroy()
-    }
-
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         val root = rootContainer ?: return
@@ -421,80 +395,6 @@ class CddaImeService : InputMethodService() {
             loc[0] + panel.width,
             loc[1] + panel.height
         )
-    }
-
-    private fun toggleVoiceInput() {
-        if (isListening) {
-            stopVoiceInput()
-            return
-        }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this, "请先打开【CDDA悬浮键盘】点第3项授权麦克风", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Toast.makeText(this, "系统无内置语音引擎，可点 🌐 切到微信语音", Toast.LENGTH_SHORT).show()
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showInputMethodPicker()
-            return
-        }
-
-        try {
-            speechRecognizer?.destroy()
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {
-                        isListening = true
-                        btnVoice?.text = "🔴"
-                    }
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {
-                        isListening = false
-                        btnVoice?.text = "🎤"
-                    }
-                    override fun onError(error: Int) {
-                        isListening = false
-                        btnVoice?.text = "🎤"
-                        Toast.makeText(this@CddaImeService, "未识别到语音($error)，可点 🌐 切微信语音", Toast.LENGTH_SHORT).show()
-                    }
-                    override fun onResults(results: Bundle?) {
-                        isListening = false
-                        btnVoice?.text = "🎤"
-                        val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val text = list?.firstOrNull()
-                        if (!text.isNullOrEmpty()) {
-                            currentInputConnection?.commitText(text, 1)
-                        }
-                    }
-                    override fun onPartialResults(partialResults: Bundle?) {}
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
-            }
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            }
-            isListening = true
-            btnVoice?.text = "🔴"
-            speechRecognizer?.startListening(intent)
-        } catch (e: Exception) {
-            isListening = false
-            btnVoice?.text = "🎤"
-            Toast.makeText(this, "语音启动失败，可点 🌐 切输入法", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun stopVoiceInput() {
-        if (isListening) {
-            try {
-                speechRecognizer?.stopListening()
-            } catch (_: Exception) {}
-        }
-        isListening = false
-        btnVoice?.text = "🎤"
     }
 
     private fun toggleRightNumpad() {
