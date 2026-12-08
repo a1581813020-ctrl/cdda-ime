@@ -10,14 +10,6 @@
         android:label="CDDA悬浮键盘"
         android:theme="@android:style/Theme.DeviceDefault">
 
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-
         <activity
             android:name=".SetupActivity"
             android:exported="true">
@@ -35,12 +27,25 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
+            android:name=".CddaImeService"
+            android:exported="true"
+            android:label="CDDA悬浮键盘"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+
+        <service
             android:name=".FloatingSwitcherService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating Shizuku keyboard overlay" />
+                android:value="Floating input method switcher button" />
         </service>
     </application>
 </manifest>
