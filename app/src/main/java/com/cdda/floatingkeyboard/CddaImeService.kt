@@ -2,7 +2,6 @@ package com.cdda.floatingkeyboard
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -10,7 +9,6 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
-import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
@@ -81,6 +79,11 @@ class CycleArrowView(context: Context, private val strokeDp: Float = 1.6f) : Vie
 
 class CddaImeService : InputMethodService() {
 
+    companion object {
+        @Volatile
+        var activeInstance: CddaImeService? = null
+    }
+
     private var rootContainer: FrameLayout? = null
     private var heightSpacer: View? = null
     private var floatingPanel: LinearLayout? = null
@@ -117,6 +120,20 @@ class CddaImeService : InputMethodService() {
         val isFunc: Boolean = false
     )
 
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance = this
+    }
+
+    override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        super.onDestroy()
+    }
+
+    fun showFromBall() {
+        requestShowSelf(0)
+    }
+
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     @SuppressLint("ClickableViewAccessibility")
@@ -144,7 +161,7 @@ class CddaImeService : InputMethodService() {
         }
         floatingPanel = panel
 
-        // 顶部栏：[深色拖动圆点] [间距] [双箭头循环切换] ---- [空白可拖区] ---- [✕ 收起]
+        // 顶部栏：[深色拖动圆点] [间距] [双箭头循环切换] ---- [空白可拖区] ---- [✕ 收起变成球]
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -167,8 +184,12 @@ class CddaImeService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(px(22), px(22))
             setOnClickListener {
                 if (Settings.canDrawOverlays(this@CddaImeService)) {
-                    val svc = Intent(this@CddaImeService, FloatingSwitcherService::class.java)
-                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
+                    getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+                        .edit().putBoolean("ball_mode", true).apply()
+                    FloatingSwitcherService.sendAction(
+                        this@CddaImeService,
+                        FloatingSwitcherService.ACTION_SHOW_BALL
+                    )
                 }
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showInputMethodPicker()
@@ -187,7 +208,17 @@ class CddaImeService : InputMethodService() {
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#BBBBBB"))
             setPadding(px(10), 0, px(4), 0)
-            setOnClickListener { requestHideSelf(0) }
+            setOnClickListener {
+                if (Settings.canDrawOverlays(this@CddaImeService)) {
+                    getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+                        .edit().putBoolean("ball_mode", true).apply()
+                    FloatingSwitcherService.sendAction(
+                        this@CddaImeService,
+                        FloatingSwitcherService.ACTION_SHOW_BALL
+                    )
+                }
+                requestHideSelf(0)
+            }
         }
         header.addView(btnHide)
         panel.addView(header)
@@ -228,7 +259,6 @@ class CddaImeService : InputMethodService() {
         circle.setOnTouchListener(dragTouchListener)
         dragSpacer.setOnTouchListener(dragTouchListener)
 
-        // 顶部 8 个自定义按键
         customKeyViews.clear()
         val customRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -430,6 +460,23 @@ class CddaImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         applyAppearance()
         refreshKeys()
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        // 键盘打开时，自动把悬浮球藏起来不遮挡视线
+        if (FloatingSwitcherService.isServiceRunning) {
+            FloatingSwitcherService.sendAction(this, FloatingSwitcherService.ACTION_HIDE_BALL)
+        }
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        // 键盘收起时，如果开启了悬浮球模式，自动把球显示出来
+        val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+        if (Settings.canDrawOverlays(this) && prefs.getBoolean("ball_mode", false)) {
+            FloatingSwitcherService.sendAction(this, FloatingSwitcherService.ACTION_SHOW_BALL)
+        }
     }
 
     override fun onComputeInsets(outInsets: Insets) {
