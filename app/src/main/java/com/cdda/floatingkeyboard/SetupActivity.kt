@@ -1,8 +1,10 @@
 package com.cdda.floatingkeyboard
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -41,7 +43,7 @@ class SetupActivity : Activity() {
             setPadding(0, px(12), 0, px(6))
         }
 
-        box.addView(title("CDDA 专用半透明悬浮键盘 2.0", 20f))
+        box.addView(title("CDDA 专用半透明悬浮键盘 2.1", 20f))
 
         box.addView(Button(this).apply {
             text = "1. 去系统设置启用【CDDA悬浮键盘】"
@@ -55,6 +57,17 @@ class SetupActivity : Activity() {
             setOnClickListener {
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showInputMethodPicker()
+            }
+        })
+
+        box.addView(Button(this).apply {
+            text = "3. 授权麦克风权限（开启语音打字用）"
+            setOnClickListener {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    Toast.makeText(this@SetupActivity, "麦克风权限已授权！", Toast.LENGTH_SHORT).show()
+                } else {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
+                }
             }
         })
 
@@ -94,7 +107,6 @@ class SetupActivity : Activity() {
             })
         })
 
-        // 顶部 8 个自定义按键
         box.addView(title("顶部 8 个自定义按键（填任意字符/符号，也可填 Esc、Tab、Space）："))
 
         val defaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
@@ -171,7 +183,7 @@ class SetupActivity : Activity() {
             }
         })
 
-        box.addView(title("点击下面测试框试用新键盘（按住左上角深色圆点拖动）："))
+        box.addView(title("点击下面测试框试用拖动、按键和语音："))
         box.addView(EditText(this).apply {
             hint = "点这里呼出键盘测试..."
             setTextColor(Color.WHITE)
