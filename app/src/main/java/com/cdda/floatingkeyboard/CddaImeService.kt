@@ -20,9 +20,15 @@ class CddaImeService : InputMethodService() {
 
     private var rootContainer: FrameLayout? = null
     private var floatingPanel: LinearLayout? = null
+    private var dragCircle: View? = null
     private var shiftOn = false
     private var numMode = false
-    private val keyViews = mutableListOf<Pair<TextView, KeyDef>>()
+    private var rightNumpadMode = false
+
+    private val mainKeyViews = mutableListOf<Pair<TextView, KeyDef>>()
+    private val rightKeyViews = mutableListOf<Pair<TextView, RightKeyDef>>()
+    private val customKeyViews = mutableListOf<TextView>()
+    private val customDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
     private val kcm by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
 
     private data class KeyDef(
@@ -33,7 +39,17 @@ class CddaImeService : InputMethodService() {
         val shiftAction: () -> Unit = normalAction,
         val numAction: () -> Unit = normalAction,
         val weight: Float = 1f,
-        val isModifier: Boolean = false
+        val isModifier: Boolean = false,
+        val isFunc: Boolean = false
+    )
+
+    private data class RightKeyDef(
+        val arrowLabel: String,
+        val numpadLabel: String,
+        val arrowAction: (() -> Unit)?,
+        val numpadAction: (() -> Unit)?,
+        val isToggle: Boolean = false,
+        val isFunc: Boolean = false
     )
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -55,43 +71,52 @@ class CddaImeService : InputMethodService() {
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(6), px(4), px(6), px(6))
+            setPadding(px(8), px(5), px(8), px(8))
         }
         floatingPanel = panel
 
-        // 顶部拖动栏
+        // 极简顶部拖动条：左深色圆点 + 中间透明可拖区 + 右侧小叉号
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(4), px(2), px(4), px(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                px(20)
+            ).apply { bottomMargin = px(4) }
         }
 
-        val dragTitle = TextView(this).apply {
-            text = "⠿ 按住拖动 CDDA键盘"
-            textSize = 11f
-            setTextColor(Color.parseColor("#DDDDDD"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val circle = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
+                leftMargin = px(2)
+            }
         }
-        header.addView(dragTitle)
+        dragCircle = circle
+        header.addView(circle)
+
+        val dragSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+        header.addView(dragSpacer)
 
         val btnHide = TextView(this).apply {
-            text = " 收起 ✕ "
-            textSize = 11f
-            setTextColor(Color.parseColor("#FFAAAA"))
-            setPadding(px(6), px(2), px(6), px(2))
+            text = "✕"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#CCCCCC"))
+            setPadding(px(8), 0, px(4), 0)
             setOnClickListener { requestHideSelf(0) }
         }
         header.addView(btnHide)
         panel.addView(header)
 
-        // 按住顶部栏拖动位置
+        // 按住圆点或顶部空白区域拖动
         var downRawX = 0f
         var downRawY = 0f
         var startTx = 0f
         var startTy = 0f
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
 
-        dragTitle.setOnTouchListener { _, ev ->
+        val dragTouchListener = View.OnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = ev.rawX
@@ -118,56 +143,112 @@ class CddaImeService : InputMethodService() {
                 else -> false
             }
         }
+        circle.setOnTouchListener(dragTouchListener)
+        dragSpacer.setOnTouchListener(dragTouchListener)
 
-        // 构建 4 行按键
-        keyViews.clear()
-        val rows = listOf(
+        // 最上方一排：8 个自定义按键（跨越整行）
+        customKeyViews.clear()
+        val customRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = px(6) }
+        }
+        for (i in 0..7) {
+            val tv = TextView(this).apply {
+                gravity = Gravity.CENTER
+                textSize = 13f
+                setTextColor(Color.parseColor("#E6F2FF"))
+                isSingleLine = true
+                layoutParams = LinearLayout.LayoutParams(0, px(30), 1f).apply {
+                    leftMargin = px(2)
+                    rightMargin = px(2)
+                }
+                setOnClickListener {
+                    val p = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+                    val raw = p.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
+                    runCustomAction(raw)
+                }
+            }
+            customKeyViews.add(tv)
+            customRow.addView(tv)
+        }
+        panel.addView(customRow)
+
+        // 主体区域：左侧正常键盘 + 中间空隙 + 右侧小键盘/方向键区
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val leftBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3.65f)
+        }
+
+        val gap = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(px(12), ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+
+        val rightBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f)
+        }
+
+        body.addView(leftBlock)
+        body.addView(gap)
+        body.addView(rightBlock)
+        panel.addView(body)
+
+        // 左侧正常键盘 4 行
+        mainKeyViews.clear()
+        val leftRows = listOf(
             listOf(
-                specialKey("Esc", KeyEvent.KEYCODE_ESCAPE, 1.2f),
-                specialKey("Tab", KeyEvent.KEYCODE_TAB, 1.2f),
-                modeKey("123"),
-                charKey('/', '?', '1'),
-                charKey('\\', '|', '2'),
-                charKey('&', '$', '3'),
-                charKey('*', '!', '4'),
-                charKey('@', '"', '5'),
-                charKey('(', ')', '6'),
-                charKey('<', ',', '7'),
-                charKey('>', '.', '8'),
-                specialKey("⌫", KeyEvent.KEYCODE_DEL, 1.2f)
+                specialKey("Tab", KeyEvent.KEYCODE_TAB, 1.35f, isFunc = true),
+                letterKey('q', '1'), letterKey('w', '2'), letterKey('e', '3'),
+                letterKey('r', '4'), letterKey('t', '5'), letterKey('y', '6'),
+                letterKey('u', '7'), letterKey('i', '8'), letterKey('o', '9'),
+                letterKey('p', '0'),
+                specialKey("⌫", KeyEvent.KEYCODE_DEL, 1.35f, isFunc = true)
             ),
             listOf(
-                letterKey('q', '9'), letterKey('w', '0'), letterKey('e', '-'),
-                letterKey('r', '='), letterKey('t', ';'), letterKey('y', ':'),
-                letterKey('u', '['), letterKey('i', ']'), letterKey('o', '\''),
-                letterKey('p', '"'),
-                specialKey("↑", KeyEvent.KEYCODE_DPAD_UP)
-            ),
-            listOf(
-                letterKey('a', '!'), letterKey('s', '?'), letterKey('d', '$'),
-                letterKey('f', '|'), letterKey('g', '+'), letterKey('h', '_'),
-                letterKey('j', '#'), letterKey('k', '%'), letterKey('l', '~'),
-                specialKey("←", KeyEvent.KEYCODE_DPAD_LEFT),
-                specialKey("→", KeyEvent.KEYCODE_DPAD_RIGHT)
+                specialKey("Esc", KeyEvent.KEYCODE_ESCAPE, 1.4f, isFunc = true),
+                letterKey('a', '!'), letterKey('s', '@'), letterKey('d', '#'),
+                letterKey('f', '$'), letterKey('g', '%'), letterKey('h', '^'),
+                letterKey('j', '&'), letterKey('k', '*'), letterKey('l', '('),
+                charKey(';', ':', ')'),
+                specialKey("↵", KeyEvent.KEYCODE_ENTER, 1.55f, isFunc = true)
             ),
             listOf(
                 shiftKey(),
-                letterKey('z', '`'), letterKey('x', '^'), letterKey('c', '{'),
-                letterKey('v', '}'), letterKey('b', ','), letterKey('n', '.'),
-                letterKey('m', '/'),
-                specialKey("␣", KeyEvent.KEYCODE_SPACE, 1.4f),
-                specialKey("↓", KeyEvent.KEYCODE_DPAD_DOWN),
-                specialKey("↵", KeyEvent.KEYCODE_ENTER, 1.3f)
+                letterKey('z', '-'), letterKey('x', '_'), letterKey('c', '='),
+                letterKey('v', '+'), letterKey('b', '['), letterKey('n', ']'),
+                letterKey('m', '{'),
+                charKey(',', '<', '}'),
+                charKey('.', '>', '|'),
+                charKey('/', '?', '"')
+            ),
+            listOf(
+                modeKey(),
+                charKey('\\', '|', '~'),
+                specialKey("空格", KeyEvent.KEYCODE_SPACE, 4.6f, isFunc = true),
+                charKey('\'', '"', '`'),
+                charKey('<', '<', ':'),
+                charKey('>', '>', '?')
             )
         )
 
-        for (row in rows) {
+        for (row in leftRows) {
             val rowLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = px(3) }
+                ).apply { topMargin = px(4) }
             }
             for (kd in row) {
                 val tv = TextView(this).apply {
@@ -192,14 +273,67 @@ class CddaImeService : InputMethodService() {
                         }
                     }
                 }
-                keyViews.add(tv to kd)
+                mainKeyViews.add(tv to kd)
                 rowLayout.addView(tv)
             }
-            panel.addView(rowLayout)
+            leftBlock.addView(rowLayout)
+        }
+
+        // 右侧小键盘 / 方向键区 4 行（3列）
+        rightKeyViews.clear()
+        val rightRows = listOf(
+            listOf(
+                RightKeyDef("PgUp", "7", { sendDownUpKeyEvents(KeyEvent.KEYCODE_PAGE_UP) }, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_7) }, isFunc = true),
+                RightKeyDef("PgDn", "8", { sendDownUpKeyEvents(KeyEvent.KEYCODE_PAGE_DOWN) }, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_8) }, isFunc = true),
+                RightKeyDef("1-9", "9", { toggleRightNumpad() }, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_9) }, isToggle = true, isFunc = true)
+            ),
+            listOf(
+                RightKeyDef("", "4", null, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_4) }),
+                RightKeyDef("", "5", null, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_5) }),
+                RightKeyDef("", "6", null, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_6) })
+            ),
+            listOf(
+                RightKeyDef("", "1", null, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_1) }),
+                RightKeyDef("↑", "2", { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP) }, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_2) }, isFunc = true),
+                RightKeyDef("", "3", null, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_3) })
+            ),
+            listOf(
+                RightKeyDef("←", "0", { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) }, { sendDownUpKeyEvents(KeyEvent.KEYCODE_NUMPAD_0) }, isFunc = true),
+                RightKeyDef("↓", ".", { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN) }, { sendChar('.') }, isFunc = true),
+                RightKeyDef("→", "方向", { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT) }, { toggleRightNumpad() }, isToggle = true, isFunc = true)
+            )
+        )
+
+        for (row in rightRows) {
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = px(4) }
+            }
+            for (rk in row) {
+                val tv = TextView(this).apply {
+                    gravity = Gravity.CENTER
+                    textSize = 12f
+                    setTextColor(Color.WHITE)
+                    isSingleLine = true
+                    layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply {
+                        leftMargin = px(2)
+                        rightMargin = px(2)
+                    }
+                    setOnClickListener {
+                        if (rightNumpadMode) rk.numpadAction?.invoke() else rk.arrowAction?.invoke()
+                    }
+                }
+                rightKeyViews.add(tv to rk)
+                rowLayout.addView(tv)
+            }
+            rightBlock.addView(rowLayout)
         }
 
         val panelParams = FrameLayout.LayoutParams(
-            px(460),
+            px(580),
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END
         ).apply {
@@ -240,6 +374,11 @@ class CddaImeService : InputMethodService() {
         )
     }
 
+    private fun toggleRightNumpad() {
+        rightNumpadMode = !rightNumpadMode
+        refreshKeys()
+    }
+
     private fun applyAppearance() {
         val panel = floatingPanel ?: return
         val root = rootContainer ?: return
@@ -250,12 +389,18 @@ class CddaImeService : InputMethodService() {
 
         val bgAlpha = (alphaPct * 255 / 100).coerceIn(30, 245)
         panel.background = GradientDrawable().apply {
-            setColor(Color.argb(bgAlpha, 20, 20, 24))
+            setColor(Color.argb(bgAlpha, 18, 19, 24))
             cornerRadius = 10f * dp
-            setStroke((1 * dp).toInt(), Color.argb((bgAlpha + 40).coerceAtMost(255), 110, 110, 130))
+            setStroke((1 * dp).toInt(), Color.argb((bgAlpha + 40).coerceAtMost(255), 110, 115, 135))
         }
 
-        val baseWidth = (460 * dp * scalePct / 100f).toInt()
+        dragCircle?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.argb((bgAlpha + 85).coerceAtMost(255), 40, 44, 56))
+            setStroke((1.5f * dp).toInt(), Color.argb((bgAlpha + 70).coerceAtMost(255), 150, 160, 185))
+        }
+
+        val baseWidth = (580 * dp * scalePct / 100f).toInt()
         val lp = panel.layoutParams as FrameLayout.LayoutParams
         lp.width = baseWidth.coerceAtMost(resources.displayMetrics.widthPixels - (16 * dp).toInt())
         panel.layoutParams = lp
@@ -271,7 +416,18 @@ class CddaImeService : InputMethodService() {
         val keyAlpha = (alphaPct * 255 / 100 + 25).coerceIn(45, 235)
         val dp = resources.displayMetrics.density
 
-        for ((tv, kd) in keyViews) {
+        // 刷新顶部 8 个自定义按键
+        for ((i, tv) in customKeyViews.withIndex()) {
+            val raw = prefs.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
+            tv.text = raw.ifBlank { "空" }
+            tv.background = GradientDrawable().apply {
+                setColor(Color.argb(keyAlpha, 44, 62, 82))
+                cornerRadius = 6f * dp
+            }
+        }
+
+        // 刷新左侧主键盘
+        for ((tv, kd) in mainKeyViews) {
             tv.text = when {
                 numMode -> kd.numLabel
                 shiftOn -> kd.shiftLabel
@@ -280,10 +436,58 @@ class CddaImeService : InputMethodService() {
             val activeHighlight = (kd.normalLabel == "Shift" && shiftOn) || (kd.normalLabel == "123" && numMode)
             tv.background = GradientDrawable().apply {
                 setColor(
-                    if (activeHighlight) Color.argb(keyAlpha, 55, 115, 195)
-                    else Color.argb(keyAlpha, 52, 54, 62)
+                    when {
+                        activeHighlight -> Color.argb(keyAlpha, 55, 115, 195)
+                        kd.isFunc -> Color.argb(keyAlpha, 38, 41, 49)
+                        else -> Color.argb(keyAlpha, 62, 65, 76)
+                    }
                 )
                 cornerRadius = 6f * dp
+            }
+        }
+
+        // 刷新右侧小键盘/方向键区
+        for ((tv, rk) in rightKeyViews) {
+            val label = if (rightNumpadMode) rk.numpadLabel else rk.arrowLabel
+            if (label.isEmpty()) {
+                tv.visibility = View.INVISIBLE
+            } else {
+                tv.visibility = View.VISIBLE
+                tv.text = label
+                val highlightToggle = (rightNumpadMode && rk.numpadLabel == "方向")
+                tv.background = GradientDrawable().apply {
+                    setColor(
+                        when {
+                            highlightToggle -> Color.argb(keyAlpha, 55, 115, 195)
+                            rk.isFunc -> Color.argb(keyAlpha, 38, 41, 49)
+                            else -> Color.argb(keyAlpha, 62, 65, 76)
+                        }
+                    )
+                    cornerRadius = 6f * dp
+                }
+            }
+        }
+    }
+
+    private fun runCustomAction(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        when (trimmed.lowercase()) {
+            "esc", "escape" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_ESCAPE)
+            "tab" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB)
+            "space", "空格" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_SPACE)
+            "enter", "回车" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            "del", "backspace", "退格" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            "pgup" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_PAGE_UP)
+            "pgdn" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_PAGE_DOWN)
+            "up" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP)
+            "down" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN)
+            "left" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+            "right" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+            else -> {
+                for (ch in trimmed) {
+                    sendChar(ch)
+                }
             }
         }
     }
@@ -311,11 +515,12 @@ class CddaImeService : InputMethodService() {
         )
     }
 
-    private fun specialKey(label: String, keyCode: Int, weight: Float = 1f): KeyDef {
+    private fun specialKey(label: String, keyCode: Int, weight: Float = 1f, isFunc: Boolean = false): KeyDef {
         return KeyDef(
             normalLabel = label,
             normalAction = { sendDownUpKeyEvents(keyCode) },
-            weight = weight
+            weight = weight,
+            isFunc = isFunc
         )
     }
 
@@ -326,19 +531,22 @@ class CddaImeService : InputMethodService() {
             if (shiftOn) numMode = false
             refreshKeys()
         },
-        weight = 1.3f,
-        isModifier = true
+        weight = 1.45f,
+        isModifier = true,
+        isFunc = true
     )
 
-    private fun modeKey(label: String) = KeyDef(
-        normalLabel = label,
+    private fun modeKey() = KeyDef(
+        normalLabel = "123",
+        numLabel = "ABC",
         normalAction = {
             numMode = !numMode
             if (numMode) shiftOn = false
             refreshKeys()
         },
-        weight = 1.1f,
-        isModifier = true
+        weight = 1.35f,
+        isModifier = true,
+        isFunc = true
     )
 
     private fun sendChar(ch: Char) {
