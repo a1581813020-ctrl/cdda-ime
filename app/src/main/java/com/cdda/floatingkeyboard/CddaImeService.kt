@@ -3,7 +3,11 @@ package com.cdda.floatingkeyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Build
@@ -19,6 +23,60 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
+
+class CycleArrowView(context: Context, private val strokeDp: Float = 1.6f) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.parseColor("#D4D4D4")
+    }
+    private val rect = RectF()
+    private val headPath = Path()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val dp = resources.displayMetrics.density
+        paint.strokeWidth = strokeDp * dp
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = min(width, height) * 0.32f
+        if (r <= 0f) return
+
+        rect.set(cx - r, cy - r, cx + r, cy + r)
+        canvas.drawArc(rect, 198f, 132f, false, paint)
+        canvas.drawArc(rect, 18f, 132f, false, paint)
+
+        val headLen = r * 0.44f
+        drawArrowHead(canvas, cx, cy, r, 330.0, headLen)
+        drawArrowHead(canvas, cx, cy, r, 150.0, headLen)
+    }
+
+    private fun drawArrowHead(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        angleDeg: Double,
+        headLen: Float
+    ) {
+        val rad = Math.toRadians(angleDeg)
+        val tipX = cx + (r * cos(rad)).toFloat()
+        val tipY = cy + (r * sin(rad)).toFloat()
+        val tangentDeg = angleDeg + 90.0
+        val w1 = Math.toRadians(tangentDeg - 142.0)
+        val w2 = Math.toRadians(tangentDeg + 142.0)
+
+        headPath.reset()
+        headPath.moveTo(tipX + (headLen * cos(w1)).toFloat(), tipY + (headLen * sin(w1)).toFloat())
+        headPath.lineTo(tipX, tipY)
+        headPath.lineTo(tipX + (headLen * cos(w2)).toFloat(), tipY + (headLen * sin(w2)).toFloat())
+        canvas.drawPath(headPath, paint)
+    }
+}
 
 class CddaImeService : InputMethodService() {
 
@@ -85,36 +143,28 @@ class CddaImeService : InputMethodService() {
         }
         floatingPanel = panel
 
-        // 顶部栏：深色圆点拖动 + 透明可拖空白 + 切输入法(🌐) + 收起(✕)
+        // 顶部栏：[深色拖动圆点] [间距] [双箭头循环切换] ---- [空白拖动区] ---- [✕ 收起]
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                px(22)
+                px(24)
             ).apply { bottomMargin = px(4) }
         }
 
         val circle = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
                 leftMargin = px(2)
+                rightMargin = px(14)
             }
         }
         dragCircle = circle
         header.addView(circle)
 
-        val dragSpacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-        }
-        header.addView(dragSpacer)
-
-        val switchBtn = TextView(this).apply {
-            text = "🌐"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(px(8), 0, px(8), 0)
+        val switchBtn = CycleArrowView(this, 1.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(px(22), px(22))
             setOnClickListener {
-                // 若已授权悬浮窗权限，自动开启悬浮切换球方便随时切回来
                 if (Settings.canDrawOverlays(this@CddaImeService)) {
                     val svc = Intent(this@CddaImeService, FloatingSwitcherService::class.java)
                     if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
@@ -125,12 +175,17 @@ class CddaImeService : InputMethodService() {
         }
         header.addView(switchBtn)
 
+        val dragSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+        header.addView(dragSpacer)
+
         val btnHide = TextView(this).apply {
             text = "✕"
             textSize = 12f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#CCCCCC"))
-            setPadding(px(8), 0, px(4), 0)
+            setTextColor(Color.parseColor("#BBBBBB"))
+            setPadding(px(10), 0, px(4), 0)
             setOnClickListener { requestHideSelf(0) }
         }
         header.addView(btnHide)
@@ -185,7 +240,7 @@ class CddaImeService : InputMethodService() {
             val tv = TextView(this).apply {
                 gravity = Gravity.CENTER
                 textSize = 13f
-                setTextColor(Color.parseColor("#E6F2FF"))
+                setTextColor(Color.parseColor("#EAEAEA"))
                 isSingleLine = true
                 layoutParams = LinearLayout.LayoutParams(0, px(30), 1f).apply {
                     leftMargin = px(2)
@@ -278,7 +333,7 @@ class CddaImeService : InputMethodService() {
                 val tv = TextView(this).apply {
                     gravity = Gravity.CENTER
                     textSize = 13f
-                    setTextColor(Color.WHITE)
+                    setTextColor(Color.parseColor("#EDEDED"))
                     isSingleLine = true
                     layoutParams = LinearLayout.LayoutParams(0, px(34), kd.weight).apply {
                         leftMargin = px(2)
@@ -339,7 +394,7 @@ class CddaImeService : InputMethodService() {
                 val tv = TextView(this).apply {
                     gravity = Gravity.CENTER
                     textSize = 12f
-                    setTextColor(Color.WHITE)
+                    setTextColor(Color.parseColor("#EDEDED"))
                     isSingleLine = true
                     layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply {
                         leftMargin = px(2)
@@ -421,15 +476,15 @@ class CddaImeService : InputMethodService() {
 
         val bgAlpha = (alphaPct * 255 / 100).coerceIn(30, 245)
         panel.background = GradientDrawable().apply {
-            setColor(Color.argb(bgAlpha, 18, 19, 24))
+            setColor(Color.argb(bgAlpha, 16, 16, 16))
             cornerRadius = 10f * dp
-            setStroke((1 * dp).toInt(), Color.argb((bgAlpha + 40).coerceAtMost(255), 110, 115, 135))
+            setStroke((1 * dp).toInt(), Color.argb((bgAlpha + 40).coerceAtMost(255), 95, 95, 95))
         }
 
         dragCircle?.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.argb((bgAlpha + 85).coerceAtMost(255), 40, 44, 56))
-            setStroke((1.5f * dp).toInt(), Color.argb((bgAlpha + 70).coerceAtMost(255), 150, 160, 185))
+            setColor(Color.argb((bgAlpha + 85).coerceAtMost(255), 35, 35, 35))
+            setStroke((1.5f * dp).toInt(), Color.argb((bgAlpha + 70).coerceAtMost(255), 130, 130, 130))
         }
 
         val baseWidth = (580 * dp * scalePct / 100f).toInt()
@@ -452,11 +507,12 @@ class CddaImeService : InputMethodService() {
         val keyAlpha = (alphaPct * 255 / 100 + 25).coerceIn(45, 235)
         val dp = resources.displayMetrics.density
 
+        // 统一纯黑灰阶配色
         for ((i, tv) in customKeyViews.withIndex()) {
             val raw = prefs.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
             tv.text = raw.ifBlank { "空" }
             tv.background = GradientDrawable().apply {
-                setColor(Color.argb(keyAlpha, 44, 62, 82))
+                setColor(Color.argb(keyAlpha, 44, 44, 44))
                 cornerRadius = 6f * dp
             }
         }
@@ -471,11 +527,14 @@ class CddaImeService : InputMethodService() {
             tv.background = GradientDrawable().apply {
                 setColor(
                     when {
-                        activeHighlight -> Color.argb(keyAlpha, 55, 115, 195)
-                        kd.isFunc -> Color.argb(keyAlpha, 38, 41, 49)
-                        else -> Color.argb(keyAlpha, 62, 65, 76)
+                        activeHighlight -> Color.argb(keyAlpha, 105, 105, 105)
+                        kd.isFunc -> Color.argb(keyAlpha, 34, 34, 34)
+                        else -> Color.argb(keyAlpha, 58, 58, 58)
                     }
                 )
+                if (activeHighlight) {
+                    setStroke((1 * dp).toInt(), Color.argb(keyAlpha, 185, 185, 185))
+                }
                 cornerRadius = 6f * dp
             }
         }
@@ -491,11 +550,14 @@ class CddaImeService : InputMethodService() {
                 tv.background = GradientDrawable().apply {
                     setColor(
                         when {
-                            highlightToggle -> Color.argb(keyAlpha, 55, 115, 195)
-                            rk.isFunc -> Color.argb(keyAlpha, 38, 41, 49)
-                            else -> Color.argb(keyAlpha, 62, 65, 76)
+                            highlightToggle -> Color.argb(keyAlpha, 105, 105, 105)
+                            rk.isFunc -> Color.argb(keyAlpha, 34, 34, 34)
+                            else -> Color.argb(keyAlpha, 58, 58, 58)
                         }
                     )
+                    if (highlightToggle) {
+                        setStroke((1 * dp).toInt(), Color.argb(keyAlpha, 185, 185, 185))
+                    }
                     cornerRadius = 6f * dp
                 }
             }
