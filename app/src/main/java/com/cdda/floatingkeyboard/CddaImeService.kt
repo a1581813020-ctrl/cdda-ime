@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyCharacterMap
@@ -143,7 +144,7 @@ class CddaImeService : InputMethodService() {
         }
         floatingPanel = panel
 
-        // 顶部栏：[深色拖动圆点] [间距] [双箭头循环切换] ---- [空白拖动区] ---- [✕ 收起]
+        // 顶部栏：[深色拖动圆点] [间距] [双箭头循环切换] ---- [空白可拖区] ---- [✕ 收起]
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -287,7 +288,7 @@ class CddaImeService : InputMethodService() {
         mainKeyViews.clear()
         val leftRows = listOf(
             listOf(
-                specialKey("Tab", KeyEvent.KEYCODE_TAB, 1.35f, isFunc = true),
+                KeyDef("Tab", "BTab", "Tab", { sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB) }, { sendShiftTab() }, weight = 1.35f, isFunc = true),
                 letterKey('q', '1'), letterKey('w', '2'), letterKey('e', '3'),
                 letterKey('r', '4'), letterKey('t', '5'), letterKey('y', '6'),
                 letterKey('u', '7'), letterKey('i', '8'), letterKey('o', '9'),
@@ -507,7 +508,6 @@ class CddaImeService : InputMethodService() {
         val keyAlpha = (alphaPct * 255 / 100 + 25).coerceIn(45, 235)
         val dp = resources.displayMetrics.density
 
-        // 统一纯黑灰阶配色
         for ((i, tv) in customKeyViews.withIndex()) {
             val raw = prefs.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
             tv.text = raw.ifBlank { "空" }
@@ -570,6 +570,7 @@ class CddaImeService : InputMethodService() {
         when (trimmed.lowercase()) {
             "esc", "escape" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_ESCAPE)
             "tab" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB)
+            "backtab", "shift+tab", "btab" -> sendShiftTab()
             "space", "空格" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_SPACE)
             "enter", "回车" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
             "del", "backspace", "退格" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
@@ -643,6 +644,15 @@ class CddaImeService : InputMethodService() {
         isModifier = true,
         isFunc = true
     )
+
+    private fun sendShiftTab() {
+        val ic = currentInputConnection ?: return
+        val now = SystemClock.uptimeMillis()
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 0))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_SHIFT_ON))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_SHIFT_ON))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0))
+    }
 
     private fun sendChar(ch: Char) {
         val ic = currentInputConnection ?: return
