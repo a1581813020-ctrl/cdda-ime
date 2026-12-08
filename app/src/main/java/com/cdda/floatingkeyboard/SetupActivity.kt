@@ -1,12 +1,12 @@
 package com.cdda.floatingkeyboard
 
-import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -43,7 +43,7 @@ class SetupActivity : Activity() {
             setPadding(0, px(12), 0, px(6))
         }
 
-        box.addView(title("CDDA 专用半透明悬浮键盘 2.1", 20f))
+        box.addView(title("CDDA 专用半透明悬浮键盘 2.2", 20f))
 
         box.addView(Button(this).apply {
             text = "1. 去系统设置启用【CDDA悬浮键盘】"
@@ -61,15 +61,45 @@ class SetupActivity : Activity() {
         })
 
         box.addView(Button(this).apply {
-            text = "3. 授权麦克风权限（开启语音打字用）"
+            text = "3. 授予【悬浮窗权限】（开启 🌐 悬浮切换球用）"
             setOnClickListener {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    Toast.makeText(this@SetupActivity, "麦克风权限已授权！", Toast.LENGTH_SHORT).show()
+                if (Settings.canDrawOverlays(this@SetupActivity)) {
+                    Toast.makeText(this@SetupActivity, "悬浮窗权限已开启！", Toast.LENGTH_SHORT).show()
                 } else {
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
                 }
             }
         })
+
+        val switchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        switchRow.addView(Button(this).apply {
+            text = "开启 🌐 悬浮切换球"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                if (!Settings.canDrawOverlays(this@SetupActivity)) {
+                    Toast.makeText(this@SetupActivity, "请先点第3步授予悬浮窗权限", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val svc = Intent(this@SetupActivity, FloatingSwitcherService::class.java)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
+                Toast.makeText(this@SetupActivity, "悬浮切换球已开启（按住可拖，长按关闭）", Toast.LENGTH_SHORT).show()
+            }
+        })
+        switchRow.addView(Button(this).apply {
+            text = "关闭 🌐 悬浮球"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                stopService(Intent(this@SetupActivity, FloatingSwitcherService::class.java))
+                Toast.makeText(this@SetupActivity, "悬浮切换球已关闭", Toast.LENGTH_SHORT).show()
+            }
+        })
+        box.addView(switchRow)
 
         val alphaPercent = prefs.getInt("alpha_pct", 55)
         val tvAlpha = title("背景不透明度：$alphaPercent%")
@@ -183,7 +213,7 @@ class SetupActivity : Activity() {
             }
         })
 
-        box.addView(title("点击下面测试框试用拖动、按键和语音："))
+        box.addView(title("点击下面测试框试用："))
         box.addView(EditText(this).apply {
             hint = "点这里呼出键盘测试..."
             setTextColor(Color.WHITE)
