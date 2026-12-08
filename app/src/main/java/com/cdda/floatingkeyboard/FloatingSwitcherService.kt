@@ -18,14 +18,13 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
-import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 
 class FloatingSwitcherService : Service() {
 
     private var windowManager: WindowManager? = null
-    private var floatBtn: TextView? = null
+    private var floatBtn: CycleArrowView? = null
     private val handler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -52,7 +51,7 @@ class FloatingSwitcherService : Service() {
             nm.createNotificationChannel(ch)
             val n = Notification.Builder(this, channelId)
                 .setContentTitle("CDDA悬浮切换球运行中")
-                .setContentText("点击屏幕上 🌐 即可随时切换输入法")
+                .setContentText("点击屏幕上循环箭头圆球即可随时切换输入法")
                 .setSmallIcon(android.R.drawable.ic_menu_edit)
                 .build()
             startForeground(1001, n)
@@ -86,14 +85,11 @@ class FloatingSwitcherService : Service() {
             y = prefs.getInt("ball_y", (160 * dp).toInt())
         }
 
-        val btn = TextView(this).apply {
-            text = "🌐"
-            textSize = 17f
-            gravity = Gravity.CENTER
+        val btn = CycleArrowView(this, 1.8f).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.argb(155, 24, 26, 34))
-                setStroke((1.5f * dp).toInt(), Color.argb(180, 140, 150, 175))
+                setColor(Color.argb(150, 22, 22, 22))
+                setStroke((1.5f * dp).toInt(), Color.argb(170, 130, 130, 130))
             }
         }
         floatBtn = btn
