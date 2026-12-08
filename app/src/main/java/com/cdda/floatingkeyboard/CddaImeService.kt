@@ -1,10 +1,17 @@
 package com.cdda.floatingkeyboard
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -12,18 +19,25 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 class CddaImeService : InputMethodService() {
 
     private var rootContainer: FrameLayout? = null
+    private var heightSpacer: View? = null
     private var floatingPanel: LinearLayout? = null
     private var dragCircle: View? = null
+    private var btnVoice: TextView? = null
+
     private var shiftOn = false
     private var numMode = false
     private var rightNumpadMode = false
+    private var isListening = false
+    private var speechRecognizer: SpeechRecognizer? = null
 
     private val mainKeyViews = mutableListOf<Pair<TextView, KeyDef>>()
     private val rightKeyViews = mutableListOf<Pair<TextView, RightKeyDef>>()
@@ -62,12 +76,17 @@ class CddaImeService : InputMethodService() {
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                (dm.heightPixels * 0.92f).toInt()
-            )
         }
         rootContainer = root
+
+        // 隐形撑高条：解决系统强制 WRAP_CONTENT 导致无法上下大范围拖动的问题
+        val spacer = View(this).apply {
+            isClickable = false
+            isFocusable = false
+            layoutParams = FrameLayout.LayoutParams(1, (dm.heightPixels * 0.92f).toInt())
+        }
+        heightSpacer = spacer
+        root.addView(spacer)
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -75,13 +94,13 @@ class CddaImeService : InputMethodService() {
         }
         floatingPanel = panel
 
-        // 极简顶部拖动条：左深色圆点 + 中间透明可拖区 + 右侧小叉号
+        // 极简顶部栏：深色圆点拖动 + 中间可拖空白 + 语音 + 切输入法 + 收起
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                px(20)
+                px(22)
             ).apply { bottomMargin = px(4) }
         }
 
@@ -98,18 +117,43 @@ class CddaImeService : InputMethodService() {
         }
         header.addView(dragSpacer)
 
+        val voiceBtn = TextView(this).apply {
+            text = "🎤"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(px(8), 0, px(8), 0)
+            setOnClickListener { toggleVoiceInput() }
+        }
+        btnVoice = voiceBtn
+        header.addView(voiceBtn)
+
+        val switchBtn = TextView(this).apply {
+            text = "🌐"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(px(8), 0, px(8), 0)
+            setOnClickListener {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showInputMethodPicker()
+            }
+        }
+        header.addView(switchBtn)
+
         val btnHide = TextView(this).apply {
             text = "✕"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#CCCCCC"))
             setPadding(px(8), 0, px(4), 0)
-            setOnClickListener { requestHideSelf(0) }
+            setOnClickListener {
+                stopVoiceInput()
+                requestHideSelf(0)
+            }
         }
         header.addView(btnHide)
         panel.addView(header)
 
-        // 按住圆点或顶部空白区域拖动
+        // 全屏范围拖动逻辑
         var downRawX = 0f
         var downRawY = 0f
         var startTx = 0f
@@ -146,7 +190,7 @@ class CddaImeService : InputMethodService() {
         circle.setOnTouchListener(dragTouchListener)
         dragSpacer.setOnTouchListener(dragTouchListener)
 
-        // 最上方一排：8 个自定义按键（跨越整行）
+        // 最上方一排：8 个自定义按键
         customKeyViews.clear()
         val customRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -176,7 +220,7 @@ class CddaImeService : InputMethodService() {
         }
         panel.addView(customRow)
 
-        // 主体区域：左侧正常键盘 + 中间空隙 + 右侧小键盘/方向键区
+        // 主体区域：左侧正常键盘 + 空隙 + 右侧小键盘/方向键区
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -204,7 +248,6 @@ class CddaImeService : InputMethodService() {
         body.addView(rightBlock)
         panel.addView(body)
 
-        // 左侧正常键盘 4 行
         mainKeyViews.clear()
         val leftRows = listOf(
             listOf(
@@ -279,7 +322,6 @@ class CddaImeService : InputMethodService() {
             leftBlock.addView(rowLayout)
         }
 
-        // 右侧小键盘 / 方向键区 4 行（3列）
         rightKeyViews.clear()
         val rightRows = listOf(
             listOf(
@@ -353,6 +395,13 @@ class CddaImeService : InputMethodService() {
         refreshKeys()
     }
 
+    override fun onDestroy() {
+        stopVoiceInput()
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        super.onDestroy()
+    }
+
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         val root = rootContainer ?: return
@@ -374,6 +423,80 @@ class CddaImeService : InputMethodService() {
         )
     }
 
+    private fun toggleVoiceInput() {
+        if (isListening) {
+            stopVoiceInput()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "请先打开【CDDA悬浮键盘】点第3项授权麦克风", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Toast.makeText(this, "系统无内置语音引擎，可点 🌐 切到微信语音", Toast.LENGTH_SHORT).show()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.showInputMethodPicker()
+            return
+        }
+
+        try {
+            speechRecognizer?.destroy()
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        isListening = true
+                        btnVoice?.text = "🔴"
+                    }
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        isListening = false
+                        btnVoice?.text = "🎤"
+                    }
+                    override fun onError(error: Int) {
+                        isListening = false
+                        btnVoice?.text = "🎤"
+                        Toast.makeText(this@CddaImeService, "未识别到语音($error)，可点 🌐 切微信语音", Toast.LENGTH_SHORT).show()
+                    }
+                    override fun onResults(results: Bundle?) {
+                        isListening = false
+                        btnVoice?.text = "🎤"
+                        val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = list?.firstOrNull()
+                        if (!text.isNullOrEmpty()) {
+                            currentInputConnection?.commitText(text, 1)
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            isListening = true
+            btnVoice?.text = "🔴"
+            speechRecognizer?.startListening(intent)
+        } catch (e: Exception) {
+            isListening = false
+            btnVoice?.text = "🎤"
+            Toast.makeText(this, "语音启动失败，可点 🌐 切输入法", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun stopVoiceInput() {
+        if (isListening) {
+            try {
+                speechRecognizer?.stopListening()
+            } catch (_: Exception) {}
+        }
+        isListening = false
+        btnVoice?.text = "🎤"
+    }
+
     private fun toggleRightNumpad() {
         rightNumpadMode = !rightNumpadMode
         refreshKeys()
@@ -382,10 +505,19 @@ class CddaImeService : InputMethodService() {
     private fun applyAppearance() {
         val panel = floatingPanel ?: return
         val root = rootContainer ?: return
+        val spacer = heightSpacer ?: return
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
         val alphaPct = prefs.getInt("alpha_pct", 55).coerceIn(15, 95)
         val scalePct = prefs.getInt("scale_pct", 100).coerceIn(70, 130)
-        val dp = resources.displayMetrics.density
+        val dm = resources.displayMetrics
+        val dp = dm.density
+
+        val spLp = spacer.layoutParams
+        val targetH = (dm.heightPixels * 0.92f).toInt()
+        if (spLp.height != targetH) {
+            spLp.height = targetH
+            spacer.layoutParams = spLp
+        }
 
         val bgAlpha = (alphaPct * 255 / 100).coerceIn(30, 245)
         panel.background = GradientDrawable().apply {
@@ -402,12 +534,16 @@ class CddaImeService : InputMethodService() {
 
         val baseWidth = (580 * dp * scalePct / 100f).toInt()
         val lp = panel.layoutParams as FrameLayout.LayoutParams
-        lp.width = baseWidth.coerceAtMost(resources.displayMetrics.widthPixels - (16 * dp).toInt())
+        lp.width = baseWidth.coerceAtMost(dm.widthPixels - (16 * dp).toInt())
         panel.layoutParams = lp
 
-        panel.translationX = prefs.getFloat("pos_tx", 0f)
-        panel.translationY = prefs.getFloat("pos_ty", 0f)
-        root.requestLayout()
+        root.post {
+            val maxLeft = -(root.width - panel.width).toFloat().coerceAtLeast(0f)
+            val maxUp = -(root.height - panel.height).toFloat().coerceAtLeast(0f)
+            panel.translationX = prefs.getFloat("pos_tx", 0f).coerceIn(maxLeft, 0f)
+            panel.translationY = prefs.getFloat("pos_ty", 0f).coerceIn(maxUp, 0f)
+            root.requestLayout()
+        }
     }
 
     private fun refreshKeys() {
@@ -416,7 +552,6 @@ class CddaImeService : InputMethodService() {
         val keyAlpha = (alphaPct * 255 / 100 + 25).coerceIn(45, 235)
         val dp = resources.displayMetrics.density
 
-        // 刷新顶部 8 个自定义按键
         for ((i, tv) in customKeyViews.withIndex()) {
             val raw = prefs.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
             tv.text = raw.ifBlank { "空" }
@@ -426,7 +561,6 @@ class CddaImeService : InputMethodService() {
             }
         }
 
-        // 刷新左侧主键盘
         for ((tv, kd) in mainKeyViews) {
             tv.text = when {
                 numMode -> kd.numLabel
@@ -446,7 +580,6 @@ class CddaImeService : InputMethodService() {
             }
         }
 
-        // 刷新右侧小键盘/方向键区
         for ((tv, rk) in rightKeyViews) {
             val label = if (rightNumpadMode) rk.numpadLabel else rk.arrowLabel
             if (label.isEmpty()) {
