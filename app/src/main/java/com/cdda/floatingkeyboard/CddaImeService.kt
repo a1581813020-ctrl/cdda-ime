@@ -12,6 +12,7 @@ import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.TextPaint
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -88,15 +89,11 @@ class CddaImeService : InputMethodService() {
     private var rootContainer: FrameLayout? = null
     private var heightSpacer: View? = null
 
-    // 模式 1：完整悬浮全键盘
     private var floatingPanel: LinearLayout? = null
     private var dragCircle: View? = null
 
-    // 模式 2：CDDA 专属极简双栏（左一列 + 下一排）
     private var leftBar: LinearLayout? = null
-    private var leftDragCircle: View? = null
     private var bottomBar: LinearLayout? = null
-    private var bottomDragCircle: View? = null
 
     private var cddaSlimMode = false
     private var shiftOn = false
@@ -106,12 +103,10 @@ class CddaImeService : InputMethodService() {
     private val mainKeyViews = mutableListOf<Pair<TextView, KeyDef>>()
     private val rightKeyViews = mutableListOf<Pair<TextView, RightKeyDef>>()
     private val customKeyViews = mutableListOf<TextView>()
-    private val slimLeftViews = mutableListOf<TextView>()
-    private val slimBottomViews = mutableListOf<TextView>()
 
     private val customDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
-    private val slimLeftDefaults = listOf("Esc", "Tab", "↑", "↓", "←", "→", "V", "BackTab")
-    private val slimBottomDefaults = listOf("o", "m", "i", "e", "g", "s", "a", "/", "&", "*", "c", "d")
+    private val defaultLeftStr = "Esc Tab ↑ ↓ ← → V BackTab"
+    private val defaultBotStr = "o m i e g s a / & * c d"
     private val kcm by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
 
     private data class KeyDef(
@@ -173,9 +168,40 @@ class CddaImeService : InputMethodService() {
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
         cddaSlimMode = prefs.getBoolean("cdda_slim_mode", false)
 
-        buildFullPanel(root, prefs, dp, ::px)
-        buildSlimBars(root, prefs, dp, ::px)
+        buildFullPanel(root, dp, ::px)
 
+        // 极简双栏容器（内容动态构建）
+        val lb = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            setPadding(px(5), px(6), px(5), px(6))
+        }
+        leftBar = lb
+        root.addView(
+            lb,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.START or Gravity.CENTER_VERTICAL
+            ).apply { leftMargin = px(8) }
+        )
+
+        val bb = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+            setPadding(px(6), px(5), px(6), px(5))
+        }
+        bottomBar = bb
+        root.addView(
+            bb,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = px(8) }
+        )
+
+        rebuildSlimBars()
         applyAppearance()
         refreshKeys()
         return root
@@ -228,7 +254,6 @@ class CddaImeService : InputMethodService() {
     @SuppressLint("ClickableViewAccessibility")
     private fun buildFullPanel(
         root: FrameLayout,
-        prefs: android.content.SharedPreferences,
         dp: Float,
         px: (Int) -> Int
     ) {
@@ -238,7 +263,6 @@ class CddaImeService : InputMethodService() {
         }
         floatingPanel = panel
 
-        // 顶部栏：[深色拖动点] [切换输入法] [极简模式] ---- [空白拖区] ---- [✕]
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -488,159 +512,245 @@ class CddaImeService : InputMethodService() {
         root.addView(panel, panelParams)
     }
 
+    private fun readKeyList(prefs: android.content.SharedPreferences, listKey: String, oldPrefix: String, oldCount: Int, fallback: String): List<String> {
+        val raw = prefs.getString(listKey, null) ?: run {
+            val migrated = (0 until oldCount).mapNotNull { i ->
+                prefs.getString("${oldPrefix}_$i", null)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            if (migrated.isNotEmpty()) migrated.joinToString(" ") else fallback
+        }
+        return raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
-    private fun buildSlimBars(
-        root: FrameLayout,
-        prefs: android.content.SharedPreferences,
-        dp: Float,
-        px: (Int) -> Int
-    ) {
-        // 1. 左侧一列（竖排，独立拖动）
-        val lb = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(px(5), px(6), px(5), px(6))
-        }
-        leftBar = lb
+    private fun rebuildSlimBars() {
+        val root = rootContainer ?: return
+        val lb = leftBar ?: return
+        val bb = bottomBar ?: return
+        val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+        val alphaPct = prefs.getInt("alpha_pct", 55).coerceIn(15, 95)
+        val scalePct = prefs.getInt("scale_pct", 100).coerceIn(70, 130)
+        val scaleF = scalePct / 100f
+        val dm = resources.displayMetrics
+        val dp = dm.density
+        fun px(v: Int) = (v * dp).toInt()
+        fun spx(v: Int) = (v * dp * scaleF).toInt().coerceAtLeast(1)
 
-        val lbHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = px(4) }
+        val bgAlpha = (alphaPct * 255 / 100).coerceIn(30, 245)
+        val keyAlpha = (bgAlpha + 25).coerceIn(45, 235)
+        fun keyBg() = GradientDrawable().apply {
+            setColor(Color.argb(keyAlpha, 48, 48, 48))
+            cornerRadius = 6f * dp
+        }
+        fun makeCircleBg() = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.argb((bgAlpha + 85).coerceAtMost(255), 35, 35, 35))
+            setStroke((1.5f * dp).toInt(), Color.argb((bgAlpha + 70).coerceAtMost(255), 130, 130, 130))
         }
 
-        val lCircle = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
-                bottomMargin = px(6)
-            }
+        val tp = TextPaint().apply { textSize = 12f * dp * scaleF }
+        fun smartTextSize(label: String): Float = when {
+            label.length >= 6 -> 9f * scaleF
+            label.length >= 3 -> 10.5f * scaleF
+            else -> 12f * scaleF
         }
-        leftDragCircle = lCircle
-        lbHeader.addView(lCircle)
 
-        val btnToFull = TextView(this).apply {
-            text = "全"
-            textSize = 11f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#CCCCCC"))
-            layoutParams = LinearLayout.LayoutParams(px(34), px(24))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(130, 48, 48, 48))
-                cornerRadius = 4f * dp
-            }
-            setOnClickListener { toggleSlimMode(false) }
-        }
-        lbHeader.addView(btnToFull)
-        lb.addView(lbHeader)
+        // ============ 1. 重建左侧栏（左一列固定，满了向右加新列） ============
+        lb.removeAllViews()
+        val leftKeys = readKeyList(prefs, "slim_left_list", "slim_left", 8, defaultLeftStr)
+        val maxColHeight = (dm.heightPixels * 0.84f).toInt()
+        val leftKeyW = spx(44)
+        val leftKeyH = spx(30)
+        val leftTopMargin = px(3)
+        val leftColGap = px(4)
+        val leftHeaderH = px(14) + px(6) + px(24) + px(4)
 
         val leftDragListener = makeUniversalDragListener(root, lb, "left_tx", "left_ty")
-        lCircle.setOnTouchListener(leftDragListener)
-        lbHeader.setOnTouchListener(leftDragListener)
 
-        slimLeftViews.clear()
-        for (i in 0 until slimLeftDefaults.size) {
-            val tv = TextView(this).apply {
-                gravity = Gravity.CENTER
-                textSize = 12f
-                setTextColor(Color.parseColor("#EDEDED"))
-                isSingleLine = true
-                layoutParams = LinearLayout.LayoutParams(px(38), px(30)).apply {
-                    topMargin = px(3)
+        // 先按高度把无限按键拆分到每一列：col0 含顶部圆点+[全]，后续列纯放按键
+        val leftCols = mutableListOf<MutableList<String>>()
+        var curCol = mutableListOf<String>()
+        var curH = leftHeaderH + px(14)
+        for (k in leftKeys) {
+            val need = leftKeyH + leftTopMargin
+            if (curCol.isNotEmpty() && curH + need > maxColHeight) {
+                leftCols.add(curCol)
+                curCol = mutableListOf(k)
+                curH = px(14) + need
+            } else {
+                curCol.add(k)
+                curH += need
+            }
+        }
+        leftCols.add(curCol)
+
+        for ((colIdx, colKeys) in leftCols.withIndex()) {
+            val colLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (colIdx > 0) leftMargin = leftColGap
                 }
-                setOnClickListener {
-                    val p = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
-                    val raw = p.getString("slim_left_$i", slimLeftDefaults[i]) ?: slimLeftDefaults[i]
-                    runCustomAction(raw)
+            }
+            if (colIdx == 0) {
+                val lbHeader = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = px(4) }
                 }
+                val lCircle = View(this).apply {
+                    background = makeCircleBg()
+                    layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
+                        bottomMargin = px(6)
+                    }
+                }
+                lbHeader.addView(lCircle)
+                val btnToFull = TextView(this).apply {
+                    text = "全"
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#CCCCCC"))
+                    layoutParams = LinearLayout.LayoutParams(spx(36), px(24))
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(130, 48, 48, 48))
+                        cornerRadius = 4f * dp
+                    }
+                    setOnClickListener { toggleSlimMode(false) }
+                }
+                lbHeader.addView(btnToFull)
+                lCircle.setOnTouchListener(leftDragListener)
+                lbHeader.setOnTouchListener(leftDragListener)
+                colLayout.addView(lbHeader)
             }
-            slimLeftViews.add(tv)
-            lb.addView(tv)
+
+            for (k in colKeys) {
+                val tv = TextView(this).apply {
+                    text = k
+                    gravity = Gravity.CENTER
+                    textSize = smartTextSize(k)
+                    setTextColor(Color.parseColor("#EDEDED"))
+                    isSingleLine = true
+                    background = keyBg()
+                    layoutParams = LinearLayout.LayoutParams(leftKeyW, leftKeyH).apply {
+                        topMargin = leftTopMargin
+                    }
+                    setOnClickListener { runCustomAction(k) }
+                }
+                colLayout.addView(tv)
+            }
+            lb.addView(colLayout)
         }
 
-        val lbParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.START or Gravity.CENTER_VERTICAL
-        ).apply {
-            leftMargin = px(8)
-        }
-        root.addView(lb, lbParams)
+        // ============ 2. 重建底部栏（底一排固定，满了向上加新排） ============
+        bb.removeAllViews()
+        val botKeys = readKeyList(prefs, "slim_bottom_list", "slim_bottom", 12, defaultBotStr)
+        val maxRowWidth = (dm.widthPixels - px(28)).coerceAtLeast(px(200))
+        val botKeyMinW = spx(34)
+        val botKeyH = spx(34)
+        val botSideMargin = px(2)
+        val botControlsW = px(16) + px(10) + px(22) + px(8) + px(28) + px(14)
 
-        // 2. 底部一排（横排，独立拖动）
-        val bb = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(6), px(5), px(6), px(5))
+        fun calcKeyWidth(label: String): Int {
+            val textW = tp.measureText(label).toInt() + spx(12)
+            return textW.coerceAtLeast(botKeyMinW)
         }
-        bottomBar = bb
 
-        val bCircle = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
-                leftMargin = px(2)
-                rightMargin = px(10)
+        // 先按宽度分组：row0 是最底下一排（含圆点、切换、✕），后续 row1, row2... 放在 row0 上方
+        val botRows = mutableListOf<MutableList<String>>()
+        var curRow = mutableListOf<String>()
+        var curW = botControlsW
+        for (k in botKeys) {
+            val need = calcKeyWidth(k) + botSideMargin * 2
+            if (curRow.isNotEmpty() && curW + need > maxRowWidth) {
+                botRows.add(curRow)
+                curRow = mutableListOf(k)
+                curW = px(14) + need
+            } else {
+                curRow.add(k)
+                curW += need
             }
         }
-        bottomDragCircle = bCircle
-        bb.addView(bCircle)
-
-        val bSwitch = CycleArrowView(this, 1.5f).apply {
-            layoutParams = LinearLayout.LayoutParams(px(22), px(22)).apply {
-                rightMargin = px(8)
-            }
-            setOnClickListener { openImePickerWithBall() }
-        }
-        bb.addView(bSwitch)
+        botRows.add(curRow)
 
         val bottomDragListener = makeUniversalDragListener(root, bb, "bot_tx", "bot_ty")
-        bCircle.setOnTouchListener(bottomDragListener)
 
-        slimBottomViews.clear()
-        for (i in 0 until slimBottomDefaults.size) {
-            val tv = TextView(this).apply {
-                gravity = Gravity.CENTER
-                textSize = 12f
-                setTextColor(Color.parseColor("#EDEDED"))
-                isSingleLine = true
-                layoutParams = LinearLayout.LayoutParams(px(34), px(34)).apply {
-                    leftMargin = px(2)
-                    rightMargin = px(2)
-                }
-                setOnClickListener {
-                    val p = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
-                    val raw = p.getString("slim_bottom_$i", slimBottomDefaults[i]) ?: slimBottomDefaults[i]
-                    runCustomAction(raw)
+        // 倒序添加进 VERTICAL LinearLayout，确保 row0 永远稳稳垫在最下面，新排只往上面长！
+        for (rowIdx in botRows.indices.reversed()) {
+            val rowKeys = botRows[rowIdx]
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (rowIdx < botRows.lastIndex) topMargin = px(4)
                 }
             }
-            slimBottomViews.add(tv)
-            bb.addView(tv)
-        }
+            if (rowIdx == 0) {
+                val bCircle = View(this).apply {
+                    background = makeCircleBg()
+                    layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
+                        leftMargin = px(2)
+                        rightMargin = px(10)
+                    }
+                    setOnTouchListener(bottomDragListener)
+                }
+                rowLayout.addView(bCircle)
 
-        val bHide = TextView(this).apply {
-            text = "✕"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#BBBBBB"))
-            setPadding(px(10), 0, px(4), 0)
-            setOnClickListener { collapseToBall() }
-        }
-        bb.addView(bHide)
+                val bSwitch = CycleArrowView(this, 1.5f).apply {
+                    layoutParams = LinearLayout.LayoutParams(px(22), px(22)).apply {
+                        rightMargin = px(8)
+                    }
+                    setOnClickListener { openImePickerWithBall() }
+                }
+                rowLayout.addView(bSwitch)
+            }
 
-        val bbParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply {
-            bottomMargin = px(8)
+            for (k in rowKeys) {
+                val kw = calcKeyWidth(k)
+                val tv = TextView(this).apply {
+                    text = k
+                    gravity = Gravity.CENTER
+                    textSize = smartTextSize(k)
+                    setTextColor(Color.parseColor("#EDEDED"))
+                    isSingleLine = true
+                    background = keyBg()
+                    layoutParams = LinearLayout.LayoutParams(kw, botKeyH).apply {
+                        leftMargin = botSideMargin
+                        rightMargin = botSideMargin
+                    }
+                    setOnClickListener { runCustomAction(k) }
+                }
+                rowLayout.addView(tv)
+            }
+
+            if (rowIdx == 0) {
+                val bHide = TextView(this).apply {
+                    text = "✕"
+                    textSize = 12f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#BBBBBB"))
+                    setPadding(px(10), 0, px(4), 0)
+                    setOnClickListener { collapseToBall() }
+                }
+                rowLayout.addView(bHide)
+            }
+            bb.addView(rowLayout)
         }
-        root.addView(bb, bbParams)
     }
 
     private fun toggleSlimMode(enable: Boolean) {
         cddaSlimMode = enable
         getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
             .edit().putBoolean("cdda_slim_mode", enable).apply()
+        if (enable) rebuildSlimBars()
         applyAppearance()
         refreshKeys()
     }
@@ -668,6 +778,7 @@ class CddaImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
         cddaSlimMode = prefs.getBoolean("cdda_slim_mode", false)
+        rebuildSlimBars()
         applyAppearance()
         refreshKeys()
     }
@@ -767,31 +878,12 @@ class CddaImeService : InputMethodService() {
         panel.background = makePanelBg()
         lb.background = makePanelBg()
         bb.background = makePanelBg()
-
         dragCircle?.background = makeCircleBg()
-        leftDragCircle?.background = makeCircleBg()
-        bottomDragCircle?.background = makeCircleBg()
 
         val baseWidth = (580 * dp * scaleF).toInt()
         val lp = panel.layoutParams as FrameLayout.LayoutParams
         lp.width = baseWidth.coerceAtMost(dm.widthPixels - (16 * dp).toInt())
         panel.layoutParams = lp
-
-        // 按比例调整极简双栏按钮尺寸
-        for (tv in slimLeftViews) {
-            val tlp = tv.layoutParams
-            tlp.width = (38 * dp * scaleF).toInt()
-            tlp.height = (30 * dp * scaleF).toInt()
-            tv.layoutParams = tlp
-            tv.textSize = 12f * scaleF
-        }
-        for (tv in slimBottomViews) {
-            val tlp = tv.layoutParams
-            tlp.width = (34 * dp * scaleF).toInt()
-            tlp.height = (34 * dp * scaleF).toInt()
-            tv.layoutParams = tlp
-            tv.textSize = 12f * scaleF
-        }
 
         panel.visibility = if (cddaSlimMode) View.GONE else View.VISIBLE
         lb.visibility = if (cddaSlimMode) View.VISIBLE else View.GONE
@@ -829,28 +921,6 @@ class CddaImeService : InputMethodService() {
             val raw = prefs.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
             tv.text = raw.ifBlank { "空" }
             tv.background = keyBg()
-        }
-
-        for ((i, tv) in slimLeftViews.withIndex()) {
-            val raw = prefs.getString("slim_left_$i", slimLeftDefaults[i]) ?: slimLeftDefaults[i]
-            if (raw.isBlank()) {
-                tv.visibility = View.GONE
-            } else {
-                tv.visibility = View.VISIBLE
-                tv.text = raw
-                tv.background = keyBg()
-            }
-        }
-
-        for ((i, tv) in slimBottomViews.withIndex()) {
-            val raw = prefs.getString("slim_bottom_$i", slimBottomDefaults[i]) ?: slimBottomDefaults[i]
-            if (raw.isBlank()) {
-                tv.visibility = View.GONE
-            } else {
-                tv.visibility = View.VISIBLE
-                tv.text = raw
-                tv.background = keyBg()
-            }
         }
 
         for ((tv, kd) in mainKeyViews) {
