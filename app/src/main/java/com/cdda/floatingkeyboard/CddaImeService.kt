@@ -79,6 +79,29 @@ class CycleArrowView(context: Context, private val strokeDp: Float = 1.6f) : Vie
     }
 }
 
+class ModeCircleView(context: Context, private val filled: Boolean) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CCCCCC")
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val dp = resources.displayMetrics.density
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = min(width, height) * 0.25f
+        if (r <= 0f) return
+        if (filled) {
+            paint.style = Paint.Style.FILL
+            canvas.drawCircle(cx, cy, r, paint)
+        } else {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.6f * dp
+            canvas.drawCircle(cx, cy, r, paint)
+        }
+    }
+}
+
 class CddaImeService : InputMethodService() {
 
     companion object {
@@ -90,8 +113,6 @@ class CddaImeService : InputMethodService() {
     private var heightSpacer: View? = null
 
     private var floatingPanel: LinearLayout? = null
-    private var dragCircle: View? = null
-
     private var leftBar: LinearLayout? = null
     private var bottomBar: LinearLayout? = null
 
@@ -170,11 +191,10 @@ class CddaImeService : InputMethodService() {
 
         buildFullPanel(root, dp, ::px)
 
-        // 极简双栏容器（内容动态构建）
         val lb = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
-            setPadding(px(5), px(6), px(5), px(6))
+            setPadding(px(5), px(10), px(5), px(6))
         }
         leftBar = lb
         root.addView(
@@ -189,7 +209,7 @@ class CddaImeService : InputMethodService() {
         val bb = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.START
-            setPadding(px(6), px(5), px(6), px(5))
+            setPadding(px(8), px(9), px(8), px(6))
         }
         bottomBar = bb
         root.addView(
@@ -259,10 +279,11 @@ class CddaImeService : InputMethodService() {
     ) {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(8), px(5), px(8), px(8))
+            setPadding(px(8), px(6), px(8), px(8))
         }
         floatingPanel = panel
 
+        // 顶部栏：[切换输入法] [空心圆 ○ 切极简] ---- [空白可拖上边框] ---- [✕]
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -272,33 +293,17 @@ class CddaImeService : InputMethodService() {
             ).apply { bottomMargin = px(4) }
         }
 
-        val circle = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
-                leftMargin = px(2)
-                rightMargin = px(12)
-            }
-        }
-        dragCircle = circle
-        header.addView(circle)
-
         val switchBtn = CycleArrowView(this, 1.5f).apply {
             layoutParams = LinearLayout.LayoutParams(px(22), px(22)).apply {
-                rightMargin = px(10)
+                leftMargin = px(2)
+                rightMargin = px(8)
             }
             setOnClickListener { openImePickerWithBall() }
         }
         header.addView(switchBtn)
 
-        val btnSlimMode = TextView(this).apply {
-            text = "极简"
-            textSize = 11f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#CCCCCC"))
-            setPadding(px(8), px(1), px(8), px(1))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(120, 48, 48, 48))
-                cornerRadius = 4f * dp
-            }
+        val btnSlimMode = ModeCircleView(this, filled = false).apply {
+            layoutParams = LinearLayout.LayoutParams(px(22), px(22))
             setOnClickListener { toggleSlimMode(true) }
         }
         header.addView(btnSlimMode)
@@ -320,7 +325,8 @@ class CddaImeService : InputMethodService() {
         panel.addView(header)
 
         val dragListener = makeUniversalDragListener(root, panel, "pos_tx", "pos_ty")
-        circle.setOnTouchListener(dragListener)
+        panel.setOnTouchListener(dragListener)
+        header.setOnTouchListener(dragListener)
         dragSpacer.setOnTouchListener(dragListener)
 
         customKeyViews.clear()
@@ -542,11 +548,6 @@ class CddaImeService : InputMethodService() {
             setColor(Color.argb(keyAlpha, 48, 48, 48))
             cornerRadius = 6f * dp
         }
-        fun makeCircleBg() = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.argb((bgAlpha + 85).coerceAtMost(255), 35, 35, 35))
-            setStroke((1.5f * dp).toInt(), Color.argb((bgAlpha + 70).coerceAtMost(255), 130, 130, 130))
-        }
 
         val tp = TextPaint().apply { textSize = 12f * dp * scaleF }
         fun smartTextSize(label: String): Float = when {
@@ -555,7 +556,7 @@ class CddaImeService : InputMethodService() {
             else -> 12f * scaleF
         }
 
-        // ============ 1. 重建左侧栏（左一列固定，满了向右加新列） ============
+        // ============ 1. 重建左侧栏（无深色拖动点，按上边框拖动，实心圆 ● 切回全键盘） ============
         lb.removeAllViews()
         val leftKeys = readKeyList(prefs, "slim_left_list", "slim_left", 8, defaultLeftStr)
         val maxColHeight = (dm.heightPixels * 0.84f).toInt()
@@ -563,20 +564,20 @@ class CddaImeService : InputMethodService() {
         val leftKeyH = spx(30)
         val leftTopMargin = px(3)
         val leftColGap = px(4)
-        val leftHeaderH = px(14) + px(6) + px(24) + px(4)
+        val leftHeaderH = px(10) + px(22) + px(4)
 
         val leftDragListener = makeUniversalDragListener(root, lb, "left_tx", "left_ty")
+        lb.setOnTouchListener(leftDragListener)
 
-        // 先按高度把无限按键拆分到每一列：col0 含顶部圆点+[全]，后续列纯放按键
         val leftCols = mutableListOf<MutableList<String>>()
         var curCol = mutableListOf<String>()
-        var curH = leftHeaderH + px(14)
+        var curH = leftHeaderH + px(16)
         for (k in leftKeys) {
             val need = leftKeyH + leftTopMargin
             if (curCol.isNotEmpty() && curH + need > maxColHeight) {
                 leftCols.add(curCol)
                 curCol = mutableListOf(k)
-                curH = px(14) + need
+                curH = px(16) + need
             } else {
                 curCol.add(k)
                 curH += need
@@ -595,38 +596,22 @@ class CddaImeService : InputMethodService() {
                     if (colIdx > 0) leftMargin = leftColGap
                 }
             }
+            colLayout.setOnTouchListener(leftDragListener)
+
             if (colIdx == 0) {
-                val lbHeader = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = px(4) }
+                val topGrip = View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(px(36), px(8))
+                    setOnTouchListener(leftDragListener)
                 }
-                val lCircle = View(this).apply {
-                    background = makeCircleBg()
-                    layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
-                        bottomMargin = px(6)
-                    }
-                }
-                lbHeader.addView(lCircle)
-                val btnToFull = TextView(this).apply {
-                    text = "全"
-                    textSize = 11f
-                    gravity = Gravity.CENTER
-                    setTextColor(Color.parseColor("#CCCCCC"))
-                    layoutParams = LinearLayout.LayoutParams(spx(36), px(24))
-                    background = GradientDrawable().apply {
-                        setColor(Color.argb(130, 48, 48, 48))
-                        cornerRadius = 4f * dp
+                colLayout.addView(topGrip)
+
+                val btnToFull = ModeCircleView(this, filled = true).apply {
+                    layoutParams = LinearLayout.LayoutParams(px(24), px(22)).apply {
+                        bottomMargin = px(3)
                     }
                     setOnClickListener { toggleSlimMode(false) }
                 }
-                lbHeader.addView(btnToFull)
-                lCircle.setOnTouchListener(leftDragListener)
-                lbHeader.setOnTouchListener(leftDragListener)
-                colLayout.addView(lbHeader)
+                colLayout.addView(btnToFull)
             }
 
             for (k in colKeys) {
@@ -647,21 +632,20 @@ class CddaImeService : InputMethodService() {
             lb.addView(colLayout)
         }
 
-        // ============ 2. 重建底部栏（底一排固定，满了向上加新排） ============
+        // ============ 2. 重建底部栏（无深色拖动点，按上/左边框拖动） ============
         bb.removeAllViews()
         val botKeys = readKeyList(prefs, "slim_bottom_list", "slim_bottom", 12, defaultBotStr)
         val maxRowWidth = (dm.widthPixels - px(28)).coerceAtLeast(px(200))
         val botKeyMinW = spx(34)
         val botKeyH = spx(34)
         val botSideMargin = px(2)
-        val botControlsW = px(16) + px(10) + px(22) + px(8) + px(28) + px(14)
+        val botControlsW = px(8) + px(22) + px(8) + px(28) + px(16)
 
         fun calcKeyWidth(label: String): Int {
             val textW = tp.measureText(label).toInt() + spx(12)
             return textW.coerceAtLeast(botKeyMinW)
         }
 
-        // 先按宽度分组：row0 是最底下一排（含圆点、切换、✕），后续 row1, row2... 放在 row0 上方
         val botRows = mutableListOf<MutableList<String>>()
         var curRow = mutableListOf<String>()
         var curW = botControlsW
@@ -670,7 +654,7 @@ class CddaImeService : InputMethodService() {
             if (curRow.isNotEmpty() && curW + need > maxRowWidth) {
                 botRows.add(curRow)
                 curRow = mutableListOf(k)
-                curW = px(14) + need
+                curW = px(16) + need
             } else {
                 curRow.add(k)
                 curW += need
@@ -679,8 +663,8 @@ class CddaImeService : InputMethodService() {
         botRows.add(curRow)
 
         val bottomDragListener = makeUniversalDragListener(root, bb, "bot_tx", "bot_ty")
+        bb.setOnTouchListener(bottomDragListener)
 
-        // 倒序添加进 VERTICAL LinearLayout，确保 row0 永远稳稳垫在最下面，新排只往上面长！
         for (rowIdx in botRows.indices.reversed()) {
             val rowKeys = botRows[rowIdx]
             val rowLayout = LinearLayout(this).apply {
@@ -693,16 +677,14 @@ class CddaImeService : InputMethodService() {
                     if (rowIdx < botRows.lastIndex) topMargin = px(4)
                 }
             }
+            rowLayout.setOnTouchListener(bottomDragListener)
+
             if (rowIdx == 0) {
-                val bCircle = View(this).apply {
-                    background = makeCircleBg()
-                    layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
-                        leftMargin = px(2)
-                        rightMargin = px(10)
-                    }
+                val leftGrip = View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(px(8), px(26))
                     setOnTouchListener(bottomDragListener)
                 }
-                rowLayout.addView(bCircle)
+                rowLayout.addView(leftGrip)
 
                 val bSwitch = CycleArrowView(this, 1.5f).apply {
                     layoutParams = LinearLayout.LayoutParams(px(22), px(22)).apply {
@@ -869,16 +851,10 @@ class CddaImeService : InputMethodService() {
             cornerRadius = 10f * dp
             setStroke((1 * dp).toInt(), Color.argb((bgAlpha + 40).coerceAtMost(255), 95, 95, 95))
         }
-        fun makeCircleBg() = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.argb((bgAlpha + 85).coerceAtMost(255), 35, 35, 35))
-            setStroke((1.5f * dp).toInt(), Color.argb((bgAlpha + 70).coerceAtMost(255), 130, 130, 130))
-        }
 
         panel.background = makePanelBg()
         lb.background = makePanelBg()
         bb.background = makePanelBg()
-        dragCircle?.background = makeCircleBg()
 
         val baseWidth = (580 * dp * scaleF).toInt()
         val lp = panel.layoutParams as FrameLayout.LayoutParams
