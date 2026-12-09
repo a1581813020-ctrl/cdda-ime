@@ -8,6 +8,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -42,7 +44,7 @@ class SetupActivity : Activity() {
             setPadding(0, px(12), 0, px(6))
         }
 
-        box.addView(title("CDDA 专用半透明悬浮键盘 2.5（双模式版）", 19f))
+        box.addView(title("CDDA 专用半透明悬浮键盘 2.6（无限按键版）", 19f))
 
         box.addView(Button(this).apply {
             text = "1. 去系统设置启用【CDDA悬浮键盘】"
@@ -138,75 +140,122 @@ class SetupActivity : Activity() {
             })
         })
 
-        fun buildEditorGrid(
-            headerText: String,
-            prefPrefix: String,
-            defaults: List<String>,
-            hintPrefix: String
-        ): List<EditText> {
-            box.addView(title(headerText))
-            val list = mutableListOf<EditText>()
-            val rowCount = (defaults.size + 3) / 4
-            for (r in 0 until rowCount) {
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = px(8) }
-                }
-                for (c in 0..3) {
-                    val idx = r * 4 + c
-                    if (idx < defaults.size) {
-                        val et = EditText(this).apply {
-                            gravity = Gravity.CENTER
-                            setTextColor(Color.WHITE)
-                            setHintTextColor(Color.GRAY)
-                            hint = "$hintPrefix${idx + 1}"
-                            setText(prefs.getString("${prefPrefix}_$idx", defaults[idx]) ?: defaults[idx])
-                            isSingleLine = true
-                            background = GradientDrawable().apply {
-                                setColor(Color.parseColor("#2A2C33"))
-                                cornerRadius = 6f * dp
-                                setStroke(px(1), Color.parseColor("#555866"))
-                            }
-                            layoutParams = LinearLayout.LayoutParams(0, px(42), 1f).apply {
-                                leftMargin = px(4)
-                                rightMargin = px(4)
-                            }
-                        }
-                        list.add(et)
-                        row.addView(et)
+        // 全键盘顶部 8 个自定义键
+        val fullDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
+        box.addView(title("【全键盘模式】顶部 8 个自定义按键："))
+        val fullEditors = mutableListOf<EditText>()
+        for (r in 0..1) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = px(8) }
+            }
+            for (c in 0..3) {
+                val idx = r * 4 + c
+                val et = EditText(this).apply {
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    setHintTextColor(Color.GRAY)
+                    hint = "键${idx + 1}"
+                    setText(prefs.getString("custom_$idx", fullDefaults[idx]) ?: fullDefaults[idx])
+                    isSingleLine = true
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#2A2C33"))
+                        cornerRadius = 6f * dp
+                        setStroke(px(1), Color.parseColor("#555866"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(0, px(42), 1f).apply {
+                        leftMargin = px(4)
+                        rightMargin = px(4)
                     }
                 }
-                box.addView(row)
+                fullEditors.add(et)
+                row.addView(et)
             }
-            return list
+            box.addView(row)
+        }
+
+        // 极简双栏无限按键设置（用空格或换行分隔）
+        val defaultLeftStr = "Esc Tab ↑ ↓ ← → V BackTab"
+        val defaultBotStr = "o m i e g s a / & * c d"
+
+        fun loadOrMigrate(listKey: String, oldPrefix: String, oldCount: Int, fallback: String): String {
+            val saved = prefs.getString(listKey, null)
+            if (saved != null) return saved
+            val migrated = (0 until oldCount).mapNotNull { i ->
+                prefs.getString("${oldPrefix}_$i", null)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            return if (migrated.isNotEmpty()) migrated.joinToString(" ") else fallback
         }
 
         val hintNote = TextView(this).apply {
-            text = "提示：支持任意字符/符号（区分大小写），或特殊键 Esc、Tab、BackTab、Space、Enter、Del、PgUp、PgDn、↑、↓、←、→。极简模式格子留空则自动隐藏。"
+            text = "下面两个框【无数量上限】！用空格或换行隔开每个按键（留空不显示；一排/一列满后自动往上/往右加排，原第一排/第一列位置不变）。支持任意字母符号，以及 Esc Tab BackTab Space Enter Del PgUp PgDn ↑ ↓ ← →"
             textSize = 12f
             setTextColor(Color.parseColor("#AAAAAA"))
-            setPadding(0, px(8), 0, px(4))
+            setPadding(0, px(10), 0, px(4))
         }
         box.addView(hintNote)
 
-        val fullDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
-        val fullEditors = buildEditorGrid("【全键盘模式】顶部 8 个自定义按键：", "custom", fullDefaults, "键")
+        val tvLeftCount = title("【CDDA 极简模式】左侧栏按键（竖排）：")
+        box.addView(tvLeftCount)
 
-        val leftDefaults = listOf("Esc", "Tab", "↑", "↓", "←", "→", "V", "BackTab")
-        val leftEditors = buildEditorGrid("【CDDA 极简模式】左侧一列（最多 8 键）：", "slim_left", leftDefaults, "左")
+        val etLeftList = EditText(this).apply {
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            hint = "用空格分隔，例如：Esc Tab ↑ ↓ ← → V BackTab"
+            setText(loadOrMigrate("slim_left_list", "slim_left", 8, defaultLeftStr))
+            minLines = 2
+            setPadding(px(10), px(10), px(10), px(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2A2C33"))
+                cornerRadius = 6f * dp
+                setStroke(px(1), Color.parseColor("#555866"))
+            }
+        }
+        box.addView(etLeftList)
 
-        val bottomDefaults = listOf("o", "m", "i", "e", "g", "s", "a", "/", "&", "*", "c", "d")
-        val bottomEditors = buildEditorGrid("【CDDA 极简模式】底部一排（最多 12 键）：", "slim_bottom", bottomDefaults, "底")
+        val tvBotCount = title("【CDDA 极简模式】底部栏按键（横排）：")
+        box.addView(tvBotCount)
+
+        val etBotList = EditText(this).apply {
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            hint = "用空格分隔，例如：o m i e g s a / & * c d"
+            setText(loadOrMigrate("slim_bottom_list", "slim_bottom", 12, defaultBotStr))
+            minLines = 3
+            setPadding(px(10), px(10), px(10), px(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2A2C33"))
+                cornerRadius = 6f * dp
+                setStroke(px(1), Color.parseColor("#555866"))
+            }
+        }
+        box.addView(etBotList)
+
+        fun updateCountLabels() {
+            val lc = etLeftList.text.toString().trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+            val bc = etBotList.text.toString().trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+            tvLeftCount.text = "【CDDA 极简模式】左侧栏按键（竖排，当前 $lc 个）："
+            tvBotCount.text = "【CDDA 极简模式】底部栏按键（横排，当前 $bc 个）："
+        }
+        updateCountLabels()
+
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { updateCountLabels() }
+        }
+        etLeftList.addTextChangedListener(watcher)
+        etBotList.addTextChangedListener(watcher)
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = px(8) }
+            ).apply { topMargin = px(10) }
         }
         btnRow.addView(Button(this).apply {
             text = "保存所有自定义按键"
@@ -214,8 +263,8 @@ class SetupActivity : Activity() {
             setOnClickListener {
                 val ed = prefs.edit()
                 for (i in fullEditors.indices) ed.putString("custom_$i", fullEditors[i].text.toString())
-                for (i in leftEditors.indices) ed.putString("slim_left_$i", leftEditors[i].text.toString())
-                for (i in bottomEditors.indices) ed.putString("slim_bottom_$i", bottomEditors[i].text.toString())
+                ed.putString("slim_left_list", etLeftList.text.toString())
+                ed.putString("slim_bottom_list", etBotList.text.toString())
                 ed.apply()
                 Toast.makeText(this@SetupActivity, "已保存！切回游戏即可生效", Toast.LENGTH_SHORT).show()
             }
@@ -229,14 +278,10 @@ class SetupActivity : Activity() {
                     fullEditors[i].setText(fullDefaults[i])
                     ed.putString("custom_$i", fullDefaults[i])
                 }
-                for (i in leftDefaults.indices) {
-                    leftEditors[i].setText(leftDefaults[i])
-                    ed.putString("slim_left_$i", leftDefaults[i])
-                }
-                for (i in bottomDefaults.indices) {
-                    bottomEditors[i].setText(bottomDefaults[i])
-                    ed.putString("slim_bottom_$i", bottomDefaults[i])
-                }
+                etLeftList.setText(defaultLeftStr)
+                etBotList.setText(defaultBotStr)
+                ed.putString("slim_left_list", defaultLeftStr)
+                ed.putString("slim_bottom_list", defaultBotStr)
                 ed.apply()
                 Toast.makeText(this@SetupActivity, "已恢复全部默认按键", Toast.LENGTH_SHORT).show()
             }
@@ -255,7 +300,7 @@ class SetupActivity : Activity() {
             }
         })
 
-        box.addView(title("点击下面测试框试用（点顶栏【极简】可切换左列+底排模式）："))
+        box.addView(title("点击下面测试框试用："))
         box.addView(EditText(this).apply {
             hint = "点这里呼出键盘测试..."
             setTextColor(Color.WHITE)
