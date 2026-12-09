@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Region
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.SystemClock
@@ -86,9 +87,18 @@ class CddaImeService : InputMethodService() {
 
     private var rootContainer: FrameLayout? = null
     private var heightSpacer: View? = null
+
+    // 模式 1：完整悬浮全键盘
     private var floatingPanel: LinearLayout? = null
     private var dragCircle: View? = null
 
+    // 模式 2：CDDA 专属极简双栏（左一列 + 下一排）
+    private var leftBar: LinearLayout? = null
+    private var leftDragCircle: View? = null
+    private var bottomBar: LinearLayout? = null
+    private var bottomDragCircle: View? = null
+
+    private var cddaSlimMode = false
     private var shiftOn = false
     private var numMode = false
     private var rightNumpadMode = false
@@ -96,7 +106,12 @@ class CddaImeService : InputMethodService() {
     private val mainKeyViews = mutableListOf<Pair<TextView, KeyDef>>()
     private val rightKeyViews = mutableListOf<Pair<TextView, RightKeyDef>>()
     private val customKeyViews = mutableListOf<TextView>()
+    private val slimLeftViews = mutableListOf<TextView>()
+    private val slimBottomViews = mutableListOf<TextView>()
+
     private val customDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
+    private val slimLeftDefaults = listOf("Esc", "Tab", "↑", "↓", "←", "→", "V", "BackTab")
+    private val slimBottomDefaults = listOf("o", "m", "i", "e", "g", "s", "a", "/", "&", "*", "c", "d")
     private val kcm by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
 
     private data class KeyDef(
@@ -155,13 +170,75 @@ class CddaImeService : InputMethodService() {
         heightSpacer = spacer
         root.addView(spacer)
 
+        val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+        cddaSlimMode = prefs.getBoolean("cdda_slim_mode", false)
+
+        buildFullPanel(root, prefs, dp, ::px)
+        buildSlimBars(root, prefs, dp, ::px)
+
+        applyAppearance()
+        refreshKeys()
+        return root
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeUniversalDragListener(
+        root: FrameLayout,
+        target: View,
+        prefKeyX: String,
+        prefKeyY: String
+    ): View.OnTouchListener {
+        var downRawX = 0f
+        var downRawY = 0f
+        var startTx = 0f
+        var startTy = 0f
+        val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+
+        return View.OnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    startTx = target.translationX
+                    startTy = target.translationY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val minTx = -target.left.toFloat()
+                    val maxTx = (root.width - target.right).toFloat().coerceAtLeast(minTx)
+                    val minTy = -target.top.toFloat()
+                    val maxTy = (root.height - target.bottom).toFloat().coerceAtLeast(minTy)
+                    target.translationX = (startTx + (ev.rawX - downRawX)).coerceIn(minTx, maxTx)
+                    target.translationY = (startTy + (ev.rawY - downRawY)).coerceIn(minTy, maxTy)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    prefs.edit()
+                        .putFloat(prefKeyX, target.translationX)
+                        .putFloat(prefKeyY, target.translationY)
+                        .apply()
+                    root.requestLayout()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildFullPanel(
+        root: FrameLayout,
+        prefs: android.content.SharedPreferences,
+        dp: Float,
+        px: (Int) -> Int
+    ) {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(8), px(5), px(8), px(8))
         }
         floatingPanel = panel
 
-        // 顶部栏：[深色拖动圆点] [间距] [双箭头循环切换] ---- [空白可拖区] ---- [✕ 收起变成球]
+        // 顶部栏：[深色拖动点] [切换输入法] [极简模式] ---- [空白拖区] ---- [✕]
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -174,28 +251,33 @@ class CddaImeService : InputMethodService() {
         val circle = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
                 leftMargin = px(2)
-                rightMargin = px(14)
+                rightMargin = px(12)
             }
         }
         dragCircle = circle
         header.addView(circle)
 
         val switchBtn = CycleArrowView(this, 1.5f).apply {
-            layoutParams = LinearLayout.LayoutParams(px(22), px(22))
-            setOnClickListener {
-                if (Settings.canDrawOverlays(this@CddaImeService)) {
-                    getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
-                        .edit().putBoolean("ball_mode", true).apply()
-                    FloatingSwitcherService.sendAction(
-                        this@CddaImeService,
-                        FloatingSwitcherService.ACTION_SHOW_BALL
-                    )
-                }
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showInputMethodPicker()
+            layoutParams = LinearLayout.LayoutParams(px(22), px(22)).apply {
+                rightMargin = px(10)
             }
+            setOnClickListener { openImePickerWithBall() }
         }
         header.addView(switchBtn)
+
+        val btnSlimMode = TextView(this).apply {
+            text = "极简"
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#CCCCCC"))
+            setPadding(px(8), px(1), px(8), px(1))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(120, 48, 48, 48))
+                cornerRadius = 4f * dp
+            }
+            setOnClickListener { toggleSlimMode(true) }
+        }
+        header.addView(btnSlimMode)
 
         val dragSpacer = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
@@ -208,56 +290,14 @@ class CddaImeService : InputMethodService() {
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#BBBBBB"))
             setPadding(px(10), 0, px(4), 0)
-            setOnClickListener {
-                if (Settings.canDrawOverlays(this@CddaImeService)) {
-                    getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
-                        .edit().putBoolean("ball_mode", true).apply()
-                    FloatingSwitcherService.sendAction(
-                        this@CddaImeService,
-                        FloatingSwitcherService.ACTION_SHOW_BALL
-                    )
-                }
-                requestHideSelf(0)
-            }
+            setOnClickListener { collapseToBall() }
         }
         header.addView(btnHide)
         panel.addView(header)
 
-        var downRawX = 0f
-        var downRawY = 0f
-        var startTx = 0f
-        var startTy = 0f
-        val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
-
-        val dragTouchListener = View.OnTouchListener { _, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downRawX = ev.rawX
-                    downRawY = ev.rawY
-                    startTx = panel.translationX
-                    startTy = panel.translationY
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val maxLeft = -(root.width - panel.width).toFloat().coerceAtLeast(0f)
-                    val maxUp = -(root.height - panel.height).toFloat().coerceAtLeast(0f)
-                    panel.translationX = (startTx + (ev.rawX - downRawX)).coerceIn(maxLeft, 0f)
-                    panel.translationY = (startTy + (ev.rawY - downRawY)).coerceIn(maxUp, 0f)
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    prefs.edit()
-                        .putFloat("pos_tx", panel.translationX)
-                        .putFloat("pos_ty", panel.translationY)
-                        .apply()
-                    root.requestLayout()
-                    true
-                }
-                else -> false
-            }
-        }
-        circle.setOnTouchListener(dragTouchListener)
-        dragSpacer.setOnTouchListener(dragTouchListener)
+        val dragListener = makeUniversalDragListener(root, panel, "pos_tx", "pos_ty")
+        circle.setOnTouchListener(dragListener)
+        dragSpacer.setOnTouchListener(dragListener)
 
         customKeyViews.clear()
         val customRow = LinearLayout(this).apply {
@@ -295,21 +335,17 @@ class CddaImeService : InputMethodService() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-
         val leftBlock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3.65f)
         }
-
         val gap = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(px(12), ViewGroup.LayoutParams.MATCH_PARENT)
         }
-
         val rightBlock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f)
         }
-
         body.addView(leftBlock)
         body.addView(gap)
         body.addView(rightBlock)
@@ -450,21 +486,194 @@ class CddaImeService : InputMethodService() {
             bottomMargin = px(12)
         }
         root.addView(panel, panelParams)
+    }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildSlimBars(
+        root: FrameLayout,
+        prefs: android.content.SharedPreferences,
+        dp: Float,
+        px: (Int) -> Int
+    ) {
+        // 1. 左侧一列（竖排，独立拖动）
+        val lb = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(px(5), px(6), px(5), px(6))
+        }
+        leftBar = lb
+
+        val lbHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = px(4) }
+        }
+
+        val lCircle = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
+                bottomMargin = px(6)
+            }
+        }
+        leftDragCircle = lCircle
+        lbHeader.addView(lCircle)
+
+        val btnToFull = TextView(this).apply {
+            text = "全"
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#CCCCCC"))
+            layoutParams = LinearLayout.LayoutParams(px(34), px(24))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(130, 48, 48, 48))
+                cornerRadius = 4f * dp
+            }
+            setOnClickListener { toggleSlimMode(false) }
+        }
+        lbHeader.addView(btnToFull)
+        lb.addView(lbHeader)
+
+        val leftDragListener = makeUniversalDragListener(root, lb, "left_tx", "left_ty")
+        lCircle.setOnTouchListener(leftDragListener)
+        lbHeader.setOnTouchListener(leftDragListener)
+
+        slimLeftViews.clear()
+        for (i in 0 until slimLeftDefaults.size) {
+            val tv = TextView(this).apply {
+                gravity = Gravity.CENTER
+                textSize = 12f
+                setTextColor(Color.parseColor("#EDEDED"))
+                isSingleLine = true
+                layoutParams = LinearLayout.LayoutParams(px(38), px(30)).apply {
+                    topMargin = px(3)
+                }
+                setOnClickListener {
+                    val p = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+                    val raw = p.getString("slim_left_$i", slimLeftDefaults[i]) ?: slimLeftDefaults[i]
+                    runCustomAction(raw)
+                }
+            }
+            slimLeftViews.add(tv)
+            lb.addView(tv)
+        }
+
+        val lbParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.START or Gravity.CENTER_VERTICAL
+        ).apply {
+            leftMargin = px(8)
+        }
+        root.addView(lb, lbParams)
+
+        // 2. 底部一排（横排，独立拖动）
+        val bb = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(6), px(5), px(6), px(5))
+        }
+        bottomBar = bb
+
+        val bCircle = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(px(14), px(14)).apply {
+                leftMargin = px(2)
+                rightMargin = px(10)
+            }
+        }
+        bottomDragCircle = bCircle
+        bb.addView(bCircle)
+
+        val bSwitch = CycleArrowView(this, 1.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(px(22), px(22)).apply {
+                rightMargin = px(8)
+            }
+            setOnClickListener { openImePickerWithBall() }
+        }
+        bb.addView(bSwitch)
+
+        val bottomDragListener = makeUniversalDragListener(root, bb, "bot_tx", "bot_ty")
+        bCircle.setOnTouchListener(bottomDragListener)
+
+        slimBottomViews.clear()
+        for (i in 0 until slimBottomDefaults.size) {
+            val tv = TextView(this).apply {
+                gravity = Gravity.CENTER
+                textSize = 12f
+                setTextColor(Color.parseColor("#EDEDED"))
+                isSingleLine = true
+                layoutParams = LinearLayout.LayoutParams(px(34), px(34)).apply {
+                    leftMargin = px(2)
+                    rightMargin = px(2)
+                }
+                setOnClickListener {
+                    val p = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+                    val raw = p.getString("slim_bottom_$i", slimBottomDefaults[i]) ?: slimBottomDefaults[i]
+                    runCustomAction(raw)
+                }
+            }
+            slimBottomViews.add(tv)
+            bb.addView(tv)
+        }
+
+        val bHide = TextView(this).apply {
+            text = "✕"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#BBBBBB"))
+            setPadding(px(10), 0, px(4), 0)
+            setOnClickListener { collapseToBall() }
+        }
+        bb.addView(bHide)
+
+        val bbParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply {
+            bottomMargin = px(8)
+        }
+        root.addView(bb, bbParams)
+    }
+
+    private fun toggleSlimMode(enable: Boolean) {
+        cddaSlimMode = enable
+        getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+            .edit().putBoolean("cdda_slim_mode", enable).apply()
         applyAppearance()
         refreshKeys()
-        return root
+    }
+
+    private fun openImePickerWithBall() {
+        if (Settings.canDrawOverlays(this)) {
+            getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+                .edit().putBoolean("ball_mode", true).apply()
+            FloatingSwitcherService.sendAction(this, FloatingSwitcherService.ACTION_SHOW_BALL)
+        }
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showInputMethodPicker()
+    }
+
+    private fun collapseToBall() {
+        if (Settings.canDrawOverlays(this)) {
+            getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+                .edit().putBoolean("ball_mode", true).apply()
+            FloatingSwitcherService.sendAction(this, FloatingSwitcherService.ACTION_SHOW_BALL)
+        }
+        requestHideSelf(0)
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+        cddaSlimMode = prefs.getBoolean("cdda_slim_mode", false)
         applyAppearance()
         refreshKeys()
     }
 
     override fun onWindowShown() {
         super.onWindowShown()
-        // 键盘打开时，自动把悬浮球藏起来不遮挡视线
         if (FloatingSwitcherService.isServiceRunning) {
             FloatingSwitcherService.sendAction(this, FloatingSwitcherService.ACTION_HIDE_BALL)
         }
@@ -472,7 +681,6 @@ class CddaImeService : InputMethodService() {
 
     override fun onWindowHidden() {
         super.onWindowHidden()
-        // 键盘收起时，如果开启了悬浮球模式，自动把球显示出来
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
         if (Settings.canDrawOverlays(this) && prefs.getBoolean("ball_mode", false)) {
             FloatingSwitcherService.sendAction(this, FloatingSwitcherService.ACTION_SHOW_BALL)
@@ -482,22 +690,41 @@ class CddaImeService : InputMethodService() {
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         val root = rootContainer ?: return
-        val panel = floatingPanel ?: return
         val h = root.height
         if (h <= 0) return
 
         outInsets.contentTopInsets = h
         outInsets.visibleTopInsets = h
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.setEmpty()
 
         val loc = IntArray(2)
-        panel.getLocationInWindow(loc)
-        outInsets.touchableRegion.set(
-            loc[0],
-            loc[1],
-            loc[0] + panel.width,
-            loc[1] + panel.height
-        )
+        if (!cddaSlimMode) {
+            val panel = floatingPanel ?: return
+            if (panel.visibility == View.VISIBLE && panel.width > 0) {
+                panel.getLocationInWindow(loc)
+                outInsets.touchableRegion.set(
+                    loc[0], loc[1], loc[0] + panel.width, loc[1] + panel.height
+                )
+            }
+        } else {
+            val lb = leftBar
+            val bb = bottomBar
+            if (lb != null && lb.visibility == View.VISIBLE && lb.width > 0) {
+                lb.getLocationInWindow(loc)
+                outInsets.touchableRegion.op(
+                    loc[0], loc[1], loc[0] + lb.width, loc[1] + lb.height,
+                    Region.Op.UNION
+                )
+            }
+            if (bb != null && bb.visibility == View.VISIBLE && bb.width > 0) {
+                bb.getLocationInWindow(loc)
+                outInsets.touchableRegion.op(
+                    loc[0], loc[1], loc[0] + bb.width, loc[1] + bb.height,
+                    Region.Op.UNION
+                )
+            }
+        }
     }
 
     private fun toggleRightNumpad() {
@@ -507,11 +734,14 @@ class CddaImeService : InputMethodService() {
 
     private fun applyAppearance() {
         val panel = floatingPanel ?: return
+        val lb = leftBar ?: return
+        val bb = bottomBar ?: return
         val root = rootContainer ?: return
         val spacer = heightSpacer ?: return
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
         val alphaPct = prefs.getInt("alpha_pct", 55).coerceIn(15, 95)
         val scalePct = prefs.getInt("scale_pct", 100).coerceIn(70, 130)
+        val scaleF = scalePct / 100f
         val dm = resources.displayMetrics
         val dp = dm.density
 
@@ -523,28 +753,63 @@ class CddaImeService : InputMethodService() {
         }
 
         val bgAlpha = (alphaPct * 255 / 100).coerceIn(30, 245)
-        panel.background = GradientDrawable().apply {
+        fun makePanelBg() = GradientDrawable().apply {
             setColor(Color.argb(bgAlpha, 16, 16, 16))
             cornerRadius = 10f * dp
             setStroke((1 * dp).toInt(), Color.argb((bgAlpha + 40).coerceAtMost(255), 95, 95, 95))
         }
-
-        dragCircle?.background = GradientDrawable().apply {
+        fun makeCircleBg() = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.argb((bgAlpha + 85).coerceAtMost(255), 35, 35, 35))
             setStroke((1.5f * dp).toInt(), Color.argb((bgAlpha + 70).coerceAtMost(255), 130, 130, 130))
         }
 
-        val baseWidth = (580 * dp * scalePct / 100f).toInt()
+        panel.background = makePanelBg()
+        lb.background = makePanelBg()
+        bb.background = makePanelBg()
+
+        dragCircle?.background = makeCircleBg()
+        leftDragCircle?.background = makeCircleBg()
+        bottomDragCircle?.background = makeCircleBg()
+
+        val baseWidth = (580 * dp * scaleF).toInt()
         val lp = panel.layoutParams as FrameLayout.LayoutParams
         lp.width = baseWidth.coerceAtMost(dm.widthPixels - (16 * dp).toInt())
         panel.layoutParams = lp
 
+        // 按比例调整极简双栏按钮尺寸
+        for (tv in slimLeftViews) {
+            val tlp = tv.layoutParams
+            tlp.width = (38 * dp * scaleF).toInt()
+            tlp.height = (30 * dp * scaleF).toInt()
+            tv.layoutParams = tlp
+            tv.textSize = 12f * scaleF
+        }
+        for (tv in slimBottomViews) {
+            val tlp = tv.layoutParams
+            tlp.width = (34 * dp * scaleF).toInt()
+            tlp.height = (34 * dp * scaleF).toInt()
+            tv.layoutParams = tlp
+            tv.textSize = 12f * scaleF
+        }
+
+        panel.visibility = if (cddaSlimMode) View.GONE else View.VISIBLE
+        lb.visibility = if (cddaSlimMode) View.VISIBLE else View.GONE
+        bb.visibility = if (cddaSlimMode) View.VISIBLE else View.GONE
+
         root.post {
-            val maxLeft = -(root.width - panel.width).toFloat().coerceAtLeast(0f)
-            val maxUp = -(root.height - panel.height).toFloat().coerceAtLeast(0f)
-            panel.translationX = prefs.getFloat("pos_tx", 0f).coerceIn(maxLeft, 0f)
-            panel.translationY = prefs.getFloat("pos_ty", 0f).coerceIn(maxUp, 0f)
+            fun clampView(v: View, kx: String, ky: String) {
+                if (v.visibility != View.VISIBLE || v.width <= 0) return
+                val minTx = -v.left.toFloat()
+                val maxTx = (root.width - v.right).toFloat().coerceAtLeast(minTx)
+                val minTy = -v.top.toFloat()
+                val maxTy = (root.height - v.bottom).toFloat().coerceAtLeast(minTy)
+                v.translationX = prefs.getFloat(kx, 0f).coerceIn(minTx, maxTx)
+                v.translationY = prefs.getFloat(ky, 0f).coerceIn(minTy, maxTy)
+            }
+            clampView(panel, "pos_tx", "pos_ty")
+            clampView(lb, "left_tx", "left_ty")
+            clampView(bb, "bot_tx", "bot_ty")
             root.requestLayout()
         }
     }
@@ -555,12 +820,36 @@ class CddaImeService : InputMethodService() {
         val keyAlpha = (alphaPct * 255 / 100 + 25).coerceIn(45, 235)
         val dp = resources.displayMetrics.density
 
+        fun keyBg() = GradientDrawable().apply {
+            setColor(Color.argb(keyAlpha, 48, 48, 48))
+            cornerRadius = 6f * dp
+        }
+
         for ((i, tv) in customKeyViews.withIndex()) {
             val raw = prefs.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
             tv.text = raw.ifBlank { "空" }
-            tv.background = GradientDrawable().apply {
-                setColor(Color.argb(keyAlpha, 44, 44, 44))
-                cornerRadius = 6f * dp
+            tv.background = keyBg()
+        }
+
+        for ((i, tv) in slimLeftViews.withIndex()) {
+            val raw = prefs.getString("slim_left_$i", slimLeftDefaults[i]) ?: slimLeftDefaults[i]
+            if (raw.isBlank()) {
+                tv.visibility = View.GONE
+            } else {
+                tv.visibility = View.VISIBLE
+                tv.text = raw
+                tv.background = keyBg()
+            }
+        }
+
+        for ((i, tv) in slimBottomViews.withIndex()) {
+            val raw = prefs.getString("slim_bottom_$i", slimBottomDefaults[i]) ?: slimBottomDefaults[i]
+            if (raw.isBlank()) {
+                tv.visibility = View.GONE
+            } else {
+                tv.visibility = View.VISIBLE
+                tv.text = raw
+                tv.background = keyBg()
             }
         }
 
@@ -609,6 +898,8 @@ class CddaImeService : InputMethodService() {
                 }
             }
         }
+
+        rootContainer?.post { rootContainer?.requestLayout() }
     }
 
     private fun runCustomAction(raw: String) {
@@ -623,10 +914,10 @@ class CddaImeService : InputMethodService() {
             "del", "backspace", "退格" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
             "pgup" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_PAGE_UP)
             "pgdn" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_PAGE_DOWN)
-            "up" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP)
-            "down" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN)
-            "left" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
-            "right" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+            "up", "↑" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP)
+            "down", "↓" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN)
+            "left", "←" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+            "right", "→" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
             else -> {
                 for (ch in trimmed) {
                     sendChar(ch)
