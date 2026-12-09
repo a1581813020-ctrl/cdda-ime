@@ -176,7 +176,7 @@ class SetupActivity : Activity() {
             box.addView(row)
         }
 
-        val defaultLeftStr = "Esc Tab BackTab ↑ ↓ ← → PgUp PgDn < > x V @ M Y C \" | $ ! Z z"
+        val defaultLeftStr = "Esc Tab BackTab PgUp PgDn < > x V @ M Y C \" | $ ! Z z"
         val defaultBotStr = "o m i e g d c s / a E f w W T t r B G \\ & * ( U v . Space Enter"
 
         fun loadOrMigrate(listKey: String, oldPrefix: String, oldCount: Int, fallback: String): String {
