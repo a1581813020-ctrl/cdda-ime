@@ -126,7 +126,7 @@ class CddaImeService : InputMethodService() {
     private val customKeyViews = mutableListOf<TextView>()
 
     private val customDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
-    private val defaultLeftStr = "Esc Tab BackTab ↑ ↓ ← → PgUp PgDn < > x V @ M Y C \" | $ ! Z z"
+    private val defaultLeftStr = "Esc Tab BackTab PgUp PgDn < > x V @ M Y C \" | $ ! Z z"
     private val defaultBotStr = "o m i e g d c s / a E f w W T t r B G \\ & * ( U v . Space Enter"
     private val kcm by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
 
