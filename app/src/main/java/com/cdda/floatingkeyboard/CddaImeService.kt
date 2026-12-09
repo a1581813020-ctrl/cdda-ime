@@ -89,7 +89,7 @@ class ModeCircleView(context: Context, private val filled: Boolean) : View(conte
         val dp = resources.displayMetrics.density
         val cx = width / 2f
         val cy = height / 2f
-        val r = min(width, height) * 0.25f
+        val r = min(width, height) * 0.28f
         if (r <= 0f) return
         if (filled) {
             paint.style = Paint.Style.FILL
@@ -126,8 +126,8 @@ class CddaImeService : InputMethodService() {
     private val customKeyViews = mutableListOf<TextView>()
 
     private val customDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
-    private val defaultLeftStr = "Esc Tab ↑ ↓ ← → V BackTab"
-    private val defaultBotStr = "o m i e g s a / & * c d"
+    private val defaultLeftStr = "Esc Tab BackTab ↑ ↓ ← → PgUp PgDn < > x V @ M Y C \" | $ ! Z z"
+    private val defaultBotStr = "o m i e g d c s / a E f w W T t r B G \\ & * ( U v . Space Enter"
     private val kcm by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
 
     private data class KeyDef(
@@ -194,7 +194,7 @@ class CddaImeService : InputMethodService() {
         val lb = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
-            setPadding(px(5), px(10), px(5), px(6))
+            setPadding(px(6), px(6), px(6), px(6))
         }
         leftBar = lb
         root.addView(
@@ -209,7 +209,7 @@ class CddaImeService : InputMethodService() {
         val bb = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.START
-            setPadding(px(8), px(9), px(8), px(6))
+            setPadding(px(6), px(6), px(6), px(6))
         }
         bottomBar = bb
         root.addView(
@@ -283,7 +283,6 @@ class CddaImeService : InputMethodService() {
         }
         floatingPanel = panel
 
-        // 顶部栏：[切换输入法] [空心圆 ○ 切极简] ---- [空白可拖上边框] ---- [✕]
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -556,7 +555,7 @@ class CddaImeService : InputMethodService() {
             else -> 12f * scaleF
         }
 
-        // ============ 1. 重建左侧栏（无深色拖动点，按上边框拖动，实心圆 ● 切回全键盘） ============
+        // ============ 1. 重建左侧栏（实心圆 ● 紧贴上边框，四周留空均匀） ============
         lb.removeAllViews()
         val leftKeys = readKeyList(prefs, "slim_left_list", "slim_left", 8, defaultLeftStr)
         val maxColHeight = (dm.heightPixels * 0.84f).toInt()
@@ -564,20 +563,20 @@ class CddaImeService : InputMethodService() {
         val leftKeyH = spx(30)
         val leftTopMargin = px(3)
         val leftColGap = px(4)
-        val leftHeaderH = px(10) + px(22) + px(4)
+        val leftHeaderH = px(18) + px(2)
 
         val leftDragListener = makeUniversalDragListener(root, lb, "left_tx", "left_ty")
         lb.setOnTouchListener(leftDragListener)
 
         val leftCols = mutableListOf<MutableList<String>>()
         var curCol = mutableListOf<String>()
-        var curH = leftHeaderH + px(16)
+        var curH = leftHeaderH + px(12)
         for (k in leftKeys) {
             val need = leftKeyH + leftTopMargin
             if (curCol.isNotEmpty() && curH + need > maxColHeight) {
                 leftCols.add(curCol)
                 curCol = mutableListOf(k)
-                curH = px(16) + need
+                curH = px(12) + need
             } else {
                 curCol.add(k)
                 curH += need
@@ -599,15 +598,9 @@ class CddaImeService : InputMethodService() {
             colLayout.setOnTouchListener(leftDragListener)
 
             if (colIdx == 0) {
-                val topGrip = View(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(px(36), px(8))
-                    setOnTouchListener(leftDragListener)
-                }
-                colLayout.addView(topGrip)
-
                 val btnToFull = ModeCircleView(this, filled = true).apply {
-                    layoutParams = LinearLayout.LayoutParams(px(24), px(22)).apply {
-                        bottomMargin = px(3)
+                    layoutParams = LinearLayout.LayoutParams(px(20), px(18)).apply {
+                        bottomMargin = px(2)
                     }
                     setOnClickListener { toggleSlimMode(false) }
                 }
@@ -632,14 +625,14 @@ class CddaImeService : InputMethodService() {
             lb.addView(colLayout)
         }
 
-        // ============ 2. 重建底部栏（无深色拖动点，按上/左边框拖动） ============
+        // ============ 2. 重建底部栏（按边栏拖动，满了自动往上方增排） ============
         bb.removeAllViews()
         val botKeys = readKeyList(prefs, "slim_bottom_list", "slim_bottom", 12, defaultBotStr)
         val maxRowWidth = (dm.widthPixels - px(28)).coerceAtLeast(px(200))
         val botKeyMinW = spx(34)
         val botKeyH = spx(34)
         val botSideMargin = px(2)
-        val botControlsW = px(8) + px(22) + px(8) + px(28) + px(16)
+        val botControlsW = px(6) + px(22) + px(8) + px(28) + px(14)
 
         fun calcKeyWidth(label: String): Int {
             val textW = tp.measureText(label).toInt() + spx(12)
@@ -654,7 +647,7 @@ class CddaImeService : InputMethodService() {
             if (curRow.isNotEmpty() && curW + need > maxRowWidth) {
                 botRows.add(curRow)
                 curRow = mutableListOf(k)
-                curW = px(16) + need
+                curW = px(14) + need
             } else {
                 curRow.add(k)
                 curW += need
@@ -680,14 +673,9 @@ class CddaImeService : InputMethodService() {
             rowLayout.setOnTouchListener(bottomDragListener)
 
             if (rowIdx == 0) {
-                val leftGrip = View(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(px(8), px(26))
-                    setOnTouchListener(bottomDragListener)
-                }
-                rowLayout.addView(leftGrip)
-
                 val bSwitch = CycleArrowView(this, 1.5f).apply {
                     layoutParams = LinearLayout.LayoutParams(px(22), px(22)).apply {
+                        leftMargin = px(2)
                         rightMargin = px(8)
                     }
                     setOnClickListener { openImePickerWithBall() }
