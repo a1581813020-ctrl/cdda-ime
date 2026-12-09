@@ -44,7 +44,7 @@ class SetupActivity : Activity() {
             setPadding(0, px(12), 0, px(6))
         }
 
-        box.addView(title("CDDA 专用半透明悬浮键盘 2.6（无限按键版）", 19f))
+        box.addView(title("CDDA 专用半透明悬浮键盘 2.7", 19f))
 
         box.addView(Button(this).apply {
             text = "1. 去系统设置启用【CDDA悬浮键盘】"
@@ -140,7 +140,6 @@ class SetupActivity : Activity() {
             })
         })
 
-        // 全键盘顶部 8 个自定义键
         val fullDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
         box.addView(title("【全键盘模式】顶部 8 个自定义按键："))
         val fullEditors = mutableListOf<EditText>()
@@ -177,9 +176,8 @@ class SetupActivity : Activity() {
             box.addView(row)
         }
 
-        // 极简双栏无限按键设置（用空格或换行分隔）
-        val defaultLeftStr = "Esc Tab ↑ ↓ ← → V BackTab"
-        val defaultBotStr = "o m i e g s a / & * c d"
+        val defaultLeftStr = "Esc Tab BackTab ↑ ↓ ← → PgUp PgDn < > x V @ M Y C \" | $ ! Z z"
+        val defaultBotStr = "o m i e g d c s / a E f w W T t r B G \\ & * ( U v . Space Enter"
 
         fun loadOrMigrate(listKey: String, oldPrefix: String, oldCount: Int, fallback: String): String {
             val saved = prefs.getString(listKey, null)
@@ -191,7 +189,7 @@ class SetupActivity : Activity() {
         }
 
         val hintNote = TextView(this).apply {
-            text = "下面两个框【无数量上限】！用空格或换行隔开每个按键（留空不显示；一排/一列满后自动往上/往右加排，原第一排/第一列位置不变）。支持任意字母符号，以及 Esc Tab BackTab Space Enter Del PgUp PgDn ↑ ↓ ← →"
+            text = "下面两个框【无数量上限】！用空格或换行隔开每个按键（留空不显示；一排/一列满后自动往上/往右加排，原第一排/第一列位置不变）。更新完若还显示旧按键，点一次下面的【恢复全部默认】即可加载完整新默认表。"
             textSize = 12f
             setTextColor(Color.parseColor("#AAAAAA"))
             setPadding(0, px(10), 0, px(4))
@@ -204,9 +202,9 @@ class SetupActivity : Activity() {
         val etLeftList = EditText(this).apply {
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
-            hint = "用空格分隔，例如：Esc Tab ↑ ↓ ← → V BackTab"
+            hint = "用空格分隔按键..."
             setText(loadOrMigrate("slim_left_list", "slim_left", 8, defaultLeftStr))
-            minLines = 2
+            minLines = 3
             setPadding(px(10), px(10), px(10), px(10))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#2A2C33"))
@@ -222,7 +220,7 @@ class SetupActivity : Activity() {
         val etBotList = EditText(this).apply {
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
-            hint = "用空格分隔，例如：o m i e g s a / & * c d"
+            hint = "用空格分隔按键..."
             setText(loadOrMigrate("slim_bottom_list", "slim_bottom", 12, defaultBotStr))
             minLines = 3
             setPadding(px(10), px(10), px(10), px(10))
@@ -283,7 +281,7 @@ class SetupActivity : Activity() {
                 ed.putString("slim_left_list", defaultLeftStr)
                 ed.putString("slim_bottom_list", defaultBotStr)
                 ed.apply()
-                Toast.makeText(this@SetupActivity, "已恢复全部默认按键", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@SetupActivity, "已加载完整默认按键！", Toast.LENGTH_SHORT).show()
             }
         })
         box.addView(btnRow)
