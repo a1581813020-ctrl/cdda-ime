@@ -115,8 +115,11 @@ class CddaImeService : InputMethodService() {
     private var floatingPanel: LinearLayout? = null
     private var leftBar: LinearLayout? = null
     private var bottomBar: LinearLayout? = null
+    private var numpadPopup: LinearLayout? = null
+    private var btnSlimNumToggle: TextView? = null
 
     private var cddaSlimMode = false
+    private var numpadPopupOpen = false
     private var shiftOn = false
     private var numMode = false
     private var rightNumpadMode = false
@@ -124,10 +127,11 @@ class CddaImeService : InputMethodService() {
     private val mainKeyViews = mutableListOf<Pair<TextView, KeyDef>>()
     private val rightKeyViews = mutableListOf<Pair<TextView, RightKeyDef>>()
     private val customKeyViews = mutableListOf<TextView>()
+    private val numpadKeyViews = mutableListOf<Pair<TextView, Boolean>>()
 
     private val customDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
-    private val defaultLeftStr = "Esc Tab BackTab PgUp PgDn < > x V @ M Y C \" | $ ! Z z"
-    private val defaultBotStr = "o m i e g d c s / a E f w W T t r B G \\ & * ( U v . Space Enter"
+    private val defaultLeftStr = "Esc Tab BackTab PgUp PgDn < > x X V @ M Y O C D N L H ; \" | $ ! S Z z b h j k l n q u y"
+    private val defaultBotStr = "o m i e g d c s / a E f F w W T t r R p P B G \\ & * ( + _ = I U v , . ? Del Space Enter"
     private val kcm by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
 
     private data class KeyDef(
@@ -221,6 +225,7 @@ class CddaImeService : InputMethodService() {
             ).apply { bottomMargin = px(8) }
         )
 
+        buildNumpadPopup(root, dp, ::px)
         rebuildSlimBars()
         applyAppearance()
         refreshKeys()
@@ -269,6 +274,98 @@ class CddaImeService : InputMethodService() {
                 else -> false
             }
         }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildNumpadPopup(
+        root: FrameLayout,
+        dp: Float,
+        px: (Int) -> Int
+    ) {
+        val np = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(6), px(5), px(6), px(6))
+            visibility = View.GONE
+        }
+        numpadPopup = np
+
+        val npHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                px(18)
+            ).apply { bottomMargin = px(2) }
+        }
+        val npSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+        npHeader.addView(npSpacer)
+
+        val npClose = TextView(this).apply {
+            text = "✕"
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#BBBBBB"))
+            setPadding(px(8), 0, px(2), 0)
+            setOnClickListener { setNumpadPopupOpen(false) }
+        }
+        npHeader.addView(npClose)
+        np.addView(npHeader)
+
+        val npDrag = makeUniversalDragListener(root, np, "num_tx", "num_ty")
+        np.setOnTouchListener(npDrag)
+        npHeader.setOnTouchListener(npDrag)
+        npSpacer.setOnTouchListener(npDrag)
+
+        numpadKeyViews.clear()
+        val numRows = listOf(
+            listOf("7" to { sendChar('7') }, "8" to { sendChar('8') }, "9" to { sendChar('9') }),
+            listOf("4" to { sendChar('4') }, "5" to { sendChar('5') }, "6" to { sendChar('6') }),
+            listOf("1" to { sendChar('1') }, "2" to { sendChar('2') }, "3" to { sendChar('3') }),
+            listOf(
+                "0" to { sendChar('0') },
+                "⌫" to { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) },
+                "↵" to { sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER) }
+            )
+        )
+
+        for (r in numRows) {
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = px(3) }
+            }
+            for ((label, action) in r) {
+                val isFunc = (label == "⌫" || label == "↵")
+                val tv = TextView(this).apply {
+                    text = label
+                    gravity = Gravity.CENTER
+                    textSize = 14f
+                    setTextColor(Color.parseColor("#EDEDED"))
+                    layoutParams = LinearLayout.LayoutParams(px(42), px(34)).apply {
+                        leftMargin = px(2)
+                        rightMargin = px(2)
+                    }
+                    setOnClickListener { action() }
+                }
+                numpadKeyViews.add(tv to isFunc)
+                rowLayout.addView(tv)
+            }
+            np.addView(rowLayout)
+        }
+
+        val npParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.START
+        ).apply {
+            leftMargin = px(68)
+            bottomMargin = px(70)
+        }
+        root.addView(np, npParams)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -555,7 +652,7 @@ class CddaImeService : InputMethodService() {
             else -> 12f * scaleF
         }
 
-        // ============ 1. 重建左侧栏（实心圆 ● 紧贴上边框，四周留空均匀） ============
+        // ============ 1. 重建左侧栏 ============
         lb.removeAllViews()
         val leftKeys = readKeyList(prefs, "slim_left_list", "slim_left", 8, defaultLeftStr)
         val maxColHeight = (dm.heightPixels * 0.84f).toInt()
@@ -625,14 +722,16 @@ class CddaImeService : InputMethodService() {
             lb.addView(colLayout)
         }
 
-        // ============ 2. 重建底部栏（按边栏拖动，满了自动往上方增排） ============
+        // ============ 2. 重建底部栏（包含 123 数字弹窗触发键） ============
         bb.removeAllViews()
+        btnSlimNumToggle = null
         val botKeys = readKeyList(prefs, "slim_bottom_list", "slim_bottom", 12, defaultBotStr)
         val maxRowWidth = (dm.widthPixels - px(28)).coerceAtLeast(px(200))
         val botKeyMinW = spx(34)
         val botKeyH = spx(34)
         val botSideMargin = px(2)
-        val botControlsW = px(6) + px(22) + px(8) + px(28) + px(14)
+        val numBtnW = spx(36)
+        val botControlsW = px(6) + px(22) + px(6) + numBtnW + px(6) + px(28) + px(14)
 
         fun calcKeyWidth(label: String): Int {
             val textW = tp.measureText(label).toInt() + spx(12)
@@ -676,11 +775,25 @@ class CddaImeService : InputMethodService() {
                 val bSwitch = CycleArrowView(this, 1.5f).apply {
                     layoutParams = LinearLayout.LayoutParams(px(22), px(22)).apply {
                         leftMargin = px(2)
-                        rightMargin = px(8)
+                        rightMargin = px(6)
                     }
                     setOnClickListener { openImePickerWithBall() }
                 }
                 rowLayout.addView(bSwitch)
+
+                val bNum = TextView(this).apply {
+                    text = "123"
+                    gravity = Gravity.CENTER
+                    textSize = 10.5f * scaleF
+                    setTextColor(Color.parseColor("#EDEDED"))
+                    isSingleLine = true
+                    layoutParams = LinearLayout.LayoutParams(numBtnW, botKeyH).apply {
+                        rightMargin = px(4)
+                    }
+                    setOnClickListener { setNumpadPopupOpen(!numpadPopupOpen) }
+                }
+                btnSlimNumToggle = bNum
+                rowLayout.addView(bNum)
             }
 
             for (k in rowKeys) {
@@ -716,8 +829,15 @@ class CddaImeService : InputMethodService() {
         }
     }
 
+    private fun setNumpadPopupOpen(open: Boolean) {
+        numpadPopupOpen = open
+        applyAppearance()
+        refreshKeys()
+    }
+
     private fun toggleSlimMode(enable: Boolean) {
         cddaSlimMode = enable
+        if (!enable) numpadPopupOpen = false
         getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
             .edit().putBoolean("cdda_slim_mode", enable).apply()
         if (enable) rebuildSlimBars()
@@ -736,6 +856,7 @@ class CddaImeService : InputMethodService() {
     }
 
     private fun collapseToBall() {
+        numpadPopupOpen = false
         if (Settings.canDrawOverlays(this)) {
             getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
                 .edit().putBoolean("ball_mode", true).apply()
@@ -762,6 +883,8 @@ class CddaImeService : InputMethodService() {
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        numpadPopupOpen = false
+        numpadPopup?.visibility = View.GONE
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
         if (Settings.canDrawOverlays(this) && prefs.getBoolean("ball_mode", false)) {
             FloatingSwitcherService.sendAction(this, FloatingSwitcherService.ACTION_SHOW_BALL)
@@ -806,6 +929,15 @@ class CddaImeService : InputMethodService() {
                 )
             }
         }
+
+        val np = numpadPopup
+        if (np != null && np.visibility == View.VISIBLE && np.width > 0) {
+            np.getLocationInWindow(loc)
+            outInsets.touchableRegion.op(
+                loc[0], loc[1], loc[0] + np.width, loc[1] + np.height,
+                Region.Op.UNION
+            )
+        }
     }
 
     private fun toggleRightNumpad() {
@@ -817,6 +949,7 @@ class CddaImeService : InputMethodService() {
         val panel = floatingPanel ?: return
         val lb = leftBar ?: return
         val bb = bottomBar ?: return
+        val np = numpadPopup ?: return
         val root = rootContainer ?: return
         val spacer = heightSpacer ?: return
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
@@ -843,15 +976,25 @@ class CddaImeService : InputMethodService() {
         panel.background = makePanelBg()
         lb.background = makePanelBg()
         bb.background = makePanelBg()
+        np.background = makePanelBg()
 
         val baseWidth = (580 * dp * scaleF).toInt()
         val lp = panel.layoutParams as FrameLayout.LayoutParams
         lp.width = baseWidth.coerceAtMost(dm.widthPixels - (16 * dp).toInt())
         panel.layoutParams = lp
 
+        for ((tv, _) in numpadKeyViews) {
+            val nlp = tv.layoutParams
+            nlp.width = (42 * dp * scaleF).toInt().coerceAtLeast(1)
+            nlp.height = (34 * dp * scaleF).toInt().coerceAtLeast(1)
+            tv.layoutParams = nlp
+            tv.textSize = 14f * scaleF
+        }
+
         panel.visibility = if (cddaSlimMode) View.GONE else View.VISIBLE
         lb.visibility = if (cddaSlimMode) View.VISIBLE else View.GONE
         bb.visibility = if (cddaSlimMode) View.VISIBLE else View.GONE
+        np.visibility = if (numpadPopupOpen) View.VISIBLE else View.GONE
 
         root.post {
             fun clampView(v: View, kx: String, ky: String) {
@@ -866,6 +1009,7 @@ class CddaImeService : InputMethodService() {
             clampView(panel, "pos_tx", "pos_ty")
             clampView(lb, "left_tx", "left_ty")
             clampView(bb, "bot_tx", "bot_ty")
+            clampView(np, "num_tx", "num_ty")
             root.requestLayout()
         }
     }
@@ -879,6 +1023,24 @@ class CddaImeService : InputMethodService() {
         fun keyBg() = GradientDrawable().apply {
             setColor(Color.argb(keyAlpha, 48, 48, 48))
             cornerRadius = 6f * dp
+        }
+
+        btnSlimNumToggle?.background = GradientDrawable().apply {
+            setColor(
+                if (numpadPopupOpen) Color.argb(keyAlpha, 105, 105, 105)
+                else Color.argb(keyAlpha, 34, 34, 34)
+            )
+            if (numpadPopupOpen) {
+                setStroke((1 * dp).toInt(), Color.argb(keyAlpha, 185, 185, 185))
+            }
+            cornerRadius = 6f * dp
+        }
+
+        for ((tv, isFunc) in numpadKeyViews) {
+            tv.background = GradientDrawable().apply {
+                setColor(if (isFunc) Color.argb(keyAlpha, 34, 34, 34) else Color.argb(keyAlpha, 58, 58, 58))
+                cornerRadius = 6f * dp
+            }
         }
 
         for ((i, tv) in customKeyViews.withIndex()) {
@@ -940,6 +1102,7 @@ class CddaImeService : InputMethodService() {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return
         when (trimmed.lowercase()) {
+            "123", "数字" -> setNumpadPopupOpen(!numpadPopupOpen)
             "esc", "escape" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_ESCAPE)
             "tab" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB)
             "backtab", "shift+tab", "btab" -> sendShiftTab()
