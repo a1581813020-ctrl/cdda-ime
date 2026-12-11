@@ -44,7 +44,7 @@ class SetupActivity : Activity() {
             setPadding(0, px(12), 0, px(6))
         }
 
-        box.addView(title("CDDA 专用半透明悬浮键盘 2.7", 19f))
+        box.addView(title("CDDA 专用半透明悬浮键盘 2.8", 19f))
 
         box.addView(Button(this).apply {
             text = "1. 去系统设置启用【CDDA悬浮键盘】"
@@ -176,8 +176,8 @@ class SetupActivity : Activity() {
             box.addView(row)
         }
 
-        val defaultLeftStr = "Esc Tab BackTab PgUp PgDn < > x V @ M Y C \" | $ ! Z z"
-        val defaultBotStr = "o m i e g d c s / a E f w W T t r B G \\ & * ( U v . Space Enter"
+        val defaultLeftStr = "Esc Tab BackTab PgUp PgDn < > x X V @ M Y O C D N L H ; \" | $ ! S Z z b h j k l n q u y"
+        val defaultBotStr = "o m i e g d c s / a E f F w W T t r R p P B G \\ & * ( + _ = I U v , . ? Del Space Enter"
 
         fun loadOrMigrate(listKey: String, oldPrefix: String, oldCount: Int, fallback: String): String {
             val saved = prefs.getString(listKey, null)
@@ -189,7 +189,7 @@ class SetupActivity : Activity() {
         }
 
         val hintNote = TextView(this).apply {
-            text = "下面两个框【无数量上限】！用空格或换行隔开每个按键（留空不显示；一排/一列满后自动往上/往右加排，原第一排/第一列位置不变）。更新完若还显示旧按键，点一次下面的【恢复全部默认】即可加载完整新默认表。"
+            text = "下面两个框【无数量上限】！用空格或换行隔开每个按键（更新后请点一次【恢复全部默认】加载全套完整按键）。也可输入特殊词：123（打开数字九宫格）、Esc、Tab、BackTab、Space、Enter、Del、PgUp、PgDn"
             textSize = 12f
             setTextColor(Color.parseColor("#AAAAAA"))
             setPadding(0, px(10), 0, px(4))
@@ -281,24 +281,25 @@ class SetupActivity : Activity() {
                 ed.putString("slim_left_list", defaultLeftStr)
                 ed.putString("slim_bottom_list", defaultBotStr)
                 ed.apply()
-                Toast.makeText(this@SetupActivity, "已加载完整默认按键！", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@SetupActivity, "已加载全套完整默认按键！", Toast.LENGTH_SHORT).show()
             }
         })
         box.addView(btnRow)
 
         box.addView(Button(this).apply {
-            text = "重置所有键盘/双栏悬浮位置"
+            text = "重置所有键盘/双栏/数字弹窗位置"
             setOnClickListener {
                 prefs.edit()
                     .remove("pos_tx").remove("pos_ty")
                     .remove("left_tx").remove("left_ty")
                     .remove("bot_tx").remove("bot_ty")
+                    .remove("num_tx").remove("num_ty")
                     .apply()
                 Toast.makeText(this@SetupActivity, "全部位置已重置", Toast.LENGTH_SHORT).show()
             }
         })
 
-        box.addView(title("点击下面测试框试用："))
+        box.addView(title("点击下面测试框试用（点 123 弹出九宫格数字盘）："))
         box.addView(EditText(this).apply {
             hint = "点这里呼出键盘测试..."
             setTextColor(Color.WHITE)
