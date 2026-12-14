@@ -19,11 +19,14 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 
 class SetupActivity : Activity() {
 
     private lateinit var tvAutoStatus: TextView
     private lateinit var btnAutoToggle: Button
+    private lateinit var btnLockToggle: Button
+    private lateinit var macroListBox: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,7 +51,7 @@ class SetupActivity : Activity() {
             setPadding(0, px(12), 0, px(6))
         }
 
-        box.addView(title("CDDA 专用半透明悬浮键盘 2.9", 19f))
+        box.addView(title("CDDA 专用半透明悬浮键盘 3.0", 19f))
 
         box.addView(Button(this).apply {
             text = "1. 去系统设置启用【CDDA悬浮键盘】"
@@ -133,7 +136,7 @@ class SetupActivity : Activity() {
             setOnClickListener {
                 val cur = prefs.getBoolean("auto_switch_enabled", true)
                 prefs.edit().putBoolean("auto_switch_enabled", !cur).apply()
-                refreshAutoStatus()
+                refreshStatus()
             }
         }
         autoRow.addView(btnAutoToggle)
@@ -146,11 +149,22 @@ class SetupActivity : Activity() {
                     if (k.startsWith("app_ime_")) ed.remove(k)
                 }
                 ed.apply()
-                refreshAutoStatus()
+                refreshStatus()
                 Toast.makeText(this@SetupActivity, "已清空所有 App 的输入法记忆", Toast.LENGTH_SHORT).show()
             }
         })
         box.addView(autoRow)
+
+        // 位置锁定与外观
+        btnLockToggle = Button(this).apply {
+            setOnClickListener {
+                val cur = prefs.getBoolean("lock_position", false)
+                prefs.edit().putBoolean("lock_position", !cur).apply()
+                refreshStatus()
+                CddaImeService.activeInstance?.reloadAfterEdit()
+            }
+        }
+        box.addView(btnLockToggle)
 
         val alphaPercent = prefs.getInt("alpha_pct", 55)
         val tvAlpha = title("背景不透明度：$alphaPercent%")
@@ -188,6 +202,96 @@ class SetupActivity : Activity() {
             })
         })
 
+        // 自定义宏制作区
+        box.addView(title("自定义宏制作（起个无空格名字，即可像普通按键一样写进按键栏）："))
+        val macroRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val etMacroName = EditText(this).apply {
+            hint = "宏名称(如:连砍)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val etMacroSeq = EditText(this).apply {
+            hint = "指令用空格隔开(如:Tab Tab)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.8f)
+        }
+        macroRow.addView(etMacroName)
+        macroRow.addView(etMacroSeq)
+        box.addView(macroRow)
+
+        macroListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        fun rebuildMacroList() {
+            macroListBox.removeAllViews()
+            val obj = try {
+                JSONObject(prefs.getString("macros_json", "{}") ?: "{}")
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            val ks = obj.keys()
+            while (ks.hasNext()) {
+                val mName = ks.next()
+                val mSeq = obj.optString(mName, "")
+                val itemRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, px(2), 0, px(2))
+                }
+                itemRow.addView(TextView(this).apply {
+                    text = "[$mName]  →  $mSeq"
+                    textSize = 13f
+                    setTextColor(Color.parseColor("#DDDDDD"))
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener {
+                        etMacroName.setText(mName)
+                        etMacroSeq.setText(mSeq)
+                    }
+                })
+                itemRow.addView(Button(this).apply {
+                    text = "删"
+                    textSize = 12f
+                    setOnClickListener {
+                        obj.remove(mName)
+                        prefs.edit().putString("macros_json", obj.toString()).apply()
+                        rebuildMacroList()
+                        CddaImeService.activeInstance?.reloadAfterEdit()
+                    }
+                })
+                macroListBox.addView(itemRow)
+            }
+        }
+
+        box.addView(Button(this).apply {
+            text = "保存 / 添加此宏"
+            setOnClickListener {
+                val name = etMacroName.text.toString().trim().replace(Regex("\\s+"), "")
+                val seq = etMacroSeq.text.toString().trim()
+                if (name.isEmpty() || seq.isEmpty()) {
+                    Toast.makeText(this@SetupActivity, "宏名称和指令都不能为空", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val obj = try {
+                    JSONObject(prefs.getString("macros_json", "{}") ?: "{}")
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                obj.put(name, seq)
+                prefs.edit().putString("macros_json", obj.toString()).apply()
+                etMacroName.setText("")
+                etMacroSeq.setText("")
+                rebuildMacroList()
+                CddaImeService.activeInstance?.reloadAfterEdit()
+                Toast.makeText(this@SetupActivity, "宏 [$name] 已保存，可直接写进按键栏使用！", Toast.LENGTH_SHORT).show()
+            }
+        })
+        box.addView(macroListBox)
+        rebuildMacroList()
+
+        // 全键盘顶部 8 个自定义键
         val fullDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
         box.addView(title("【全键盘模式】顶部 8 个自定义按键："))
         val fullEditors = mutableListOf<EditText>()
@@ -224,20 +328,11 @@ class SetupActivity : Activity() {
             box.addView(row)
         }
 
-        val defaultLeftStr = "Esc Tab BackTab PgUp PgDn < > x X V @ M Y O C D N L H ; \" | $ ! S Z z b h j k l n q u y"
-        val defaultBotStr = "o m i e g d c s / a E f F w W T t r R p P B G \\ & * ( + _ = I U v , . ? Del Space Enter"
-
-        fun loadOrMigrate(listKey: String, oldPrefix: String, oldCount: Int, fallback: String): String {
-            val saved = prefs.getString(listKey, null)
-            if (saved != null) return saved
-            val migrated = (0 until oldCount).mapNotNull { i ->
-                prefs.getString("${oldPrefix}_$i", null)?.trim()?.takeIf { it.isNotEmpty() }
-            }
-            return if (migrated.isNotEmpty()) migrated.joinToString(" ") else fallback
-        }
+        val defaultLeftStr = CddaImeService.DEFAULT_LEFT_STR
+        val defaultBotStr = CddaImeService.DEFAULT_BOT_STR
 
         val hintNote = TextView(this).apply {
-            text = "下面两个框【无数量上限】！用空格或换行隔开每个按键（也可填 123 唤出数字九宫格，或 Esc Tab BackTab Space Enter Del PgUp PgDn）。"
+            text = "下面两栏【无上限】且支持在游戏里【长按按钮 3 秒删除/修改，或长按 3 秒后拖动调位置】！用空格分隔（可写宏名、123、Esc、Tab、BackTab、Space、Enter、Del、PgUp、PgDn）。"
             textSize = 12f
             setTextColor(Color.parseColor("#AAAAAA"))
             setPadding(0, px(10), 0, px(4))
@@ -251,7 +346,7 @@ class SetupActivity : Activity() {
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             hint = "用空格分隔按键..."
-            setText(loadOrMigrate("slim_left_list", "slim_left", 8, defaultLeftStr))
+            setText(prefs.getString("slim_left_list", defaultLeftStr) ?: defaultLeftStr)
             minLines = 3
             setPadding(px(10), px(10), px(10), px(10))
             background = GradientDrawable().apply {
@@ -269,7 +364,7 @@ class SetupActivity : Activity() {
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             hint = "用空格分隔按键..."
-            setText(loadOrMigrate("slim_bottom_list", "slim_bottom", 12, defaultBotStr))
+            setText(prefs.getString("slim_bottom_list", defaultBotStr) ?: defaultBotStr)
             minLines = 3
             setPadding(px(10), px(10), px(10), px(10))
             background = GradientDrawable().apply {
@@ -312,6 +407,7 @@ class SetupActivity : Activity() {
                 ed.putString("slim_left_list", etLeftList.text.toString())
                 ed.putString("slim_bottom_list", etBotList.text.toString())
                 ed.apply()
+                CddaImeService.activeInstance?.reloadAfterEdit()
                 Toast.makeText(this@SetupActivity, "已保存！切回游戏即可生效", Toast.LENGTH_SHORT).show()
             }
         })
@@ -329,21 +425,24 @@ class SetupActivity : Activity() {
                 ed.putString("slim_left_list", defaultLeftStr)
                 ed.putString("slim_bottom_list", defaultBotStr)
                 ed.apply()
-                Toast.makeText(this@SetupActivity, "已恢复全部默认按键", Toast.LENGTH_SHORT).show()
+                CddaImeService.activeInstance?.reloadAfterEdit()
+                Toast.makeText(this@SetupActivity, "已加载全套默认按键（已移除上下左右）", Toast.LENGTH_SHORT).show()
             }
         })
         box.addView(btnRow)
 
         box.addView(Button(this).apply {
-            text = "重置所有键盘/双栏/数字弹窗位置"
+            text = "重置横竖屏所有键盘/弹窗位置"
             setOnClickListener {
-                prefs.edit()
-                    .remove("pos_tx").remove("pos_ty")
-                    .remove("left_tx").remove("left_ty")
-                    .remove("bot_tx").remove("bot_ty")
-                    .remove("num_tx").remove("num_ty")
-                    .apply()
-                Toast.makeText(this@SetupActivity, "全部位置已重置", Toast.LENGTH_SHORT).show()
+                val ed = prefs.edit()
+                for (base in listOf("pos", "left", "bot", "num")) {
+                    for (suf in listOf("", "_land", "_port")) {
+                        ed.remove("${base}_tx$suf").remove("${base}_ty$suf")
+                    }
+                }
+                ed.apply()
+                CddaImeService.activeInstance?.reloadAfterEdit()
+                Toast.makeText(this@SetupActivity, "横竖屏全部位置已重置", Toast.LENGTH_SHORT).show()
             }
         })
 
@@ -355,15 +454,15 @@ class SetupActivity : Activity() {
         })
 
         setContentView(root)
-        refreshAutoStatus()
+        refreshStatus()
     }
 
     override fun onResume() {
         super.onResume()
-        refreshAutoStatus()
+        refreshStatus()
     }
 
-    private fun refreshAutoStatus() {
+    private fun refreshStatus() {
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
         val enabled = Settings.Secure.getString(
             contentResolver,
@@ -373,5 +472,8 @@ class SetupActivity : Activity() {
         val count = prefs.all.keys.count { it.startsWith("app_ime_") }
         tvAutoStatus.text = "无障碍自动切换：${if (enabled) "已授权运行" else "未开启"}  |  已记忆 App：$count 个"
         btnAutoToggle.text = if (switchOn) "自动切换：开（点此暂停）" else "自动切换：已暂停（点此恢复）"
+
+        val locked = prefs.getBoolean("lock_position", false)
+        btnLockToggle.text = if (locked) "位置锁定：已锁定防误拖（点此解锁）" else "位置锁定：未锁定可拖动（点此锁定）"
     }
 }
