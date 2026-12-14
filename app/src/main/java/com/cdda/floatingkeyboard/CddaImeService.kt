@@ -2,6 +2,8 @@ package com.cdda.floatingkeyboard
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -10,10 +12,13 @@ import android.graphics.RectF
 import android.graphics.Region
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextPaint
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -24,6 +29,8 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.json.JSONObject
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -107,6 +114,9 @@ class CddaImeService : InputMethodService() {
     companion object {
         @Volatile
         var activeInstance: CddaImeService? = null
+
+        const val DEFAULT_LEFT_STR = "Esc Tab BackTab PgUp PgDn < > x X V @ M Y O C D N L H ; \" | $ ! S Z z b h j k l n q u y"
+        const val DEFAULT_BOT_STR = "o m i e g d c s / a E f F w W T t r R p P B G \\ & * ( + _ = I U v , . ? Del Space Enter"
     }
 
     private var rootContainer: FrameLayout? = null
@@ -116,7 +126,13 @@ class CddaImeService : InputMethodService() {
     private var leftBar: LinearLayout? = null
     private var bottomBar: LinearLayout? = null
     private var numpadPopup: LinearLayout? = null
+    private var actionPopup: LinearLayout? = null
+    private var actionTitleView: TextView? = null
     private var btnSlimNumToggle: TextView? = null
+
+    private var pendingEditMode = "bottom"
+    private var pendingEditIndex = -1
+    private var pendingEditValue = ""
 
     private var cddaSlimMode = false
     private var numpadPopupOpen = false
@@ -127,12 +143,13 @@ class CddaImeService : InputMethodService() {
     private val mainKeyViews = mutableListOf<Pair<TextView, KeyDef>>()
     private val rightKeyViews = mutableListOf<Pair<TextView, RightKeyDef>>()
     private val customKeyViews = mutableListOf<TextView>()
+    private val slimLeftBtnViews = mutableListOf<TextView>()
+    private val slimBotBtnViews = mutableListOf<TextView>()
     private val numpadKeyViews = mutableListOf<Pair<TextView, Boolean>>()
 
     private val customDefaults = listOf("o", "m", "i", "e", "g", "/", "&", "*")
-    private val defaultLeftStr = "Esc Tab BackTab PgUp PgDn < > x X V @ M Y O C D N L H ; \" | $ ! S Z z b h j k l n q u y"
-    private val defaultBotStr = "o m i e g d c s / a E f F w W T t r R p P B G \\ & * ( + _ = I U v , . ? Del Space Enter"
     private val kcm by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private data class KeyDef(
         val normalLabel: String,
@@ -161,12 +178,25 @@ class CddaImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         if (activeInstance === this) activeInstance = null
         super.onDestroy()
     }
 
     fun showFromBall() {
         requestShowSelf(0)
+    }
+
+    fun reloadAfterEdit() {
+        mainHandler.post {
+            rebuildSlimBars()
+            applyAppearance()
+            refreshKeys()
+        }
+    }
+
+    private fun orientSuffix(): String {
+        return if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) "_land" else "_port"
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -226,6 +256,7 @@ class CddaImeService : InputMethodService() {
         )
 
         buildNumpadPopup(root, dp, ::px)
+        buildActionPopup(root, dp, ::px)
         rebuildSlimBars()
         applyAppearance()
         refreshKeys()
@@ -236,8 +267,8 @@ class CddaImeService : InputMethodService() {
     private fun makeUniversalDragListener(
         root: FrameLayout,
         target: View,
-        prefKeyX: String,
-        prefKeyY: String
+        prefBaseX: String,
+        prefBaseY: String
     ): View.OnTouchListener {
         var downRawX = 0f
         var downRawY = 0f
@@ -246,6 +277,8 @@ class CddaImeService : InputMethodService() {
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
 
         return View.OnTouchListener { _, ev ->
+            if (prefs.getBoolean("lock_position", false)) return@OnTouchListener false
+            val suf = orientSuffix()
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = ev.rawX
@@ -265,8 +298,8 @@ class CddaImeService : InputMethodService() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     prefs.edit()
-                        .putFloat(prefKeyX, target.translationX)
-                        .putFloat(prefKeyY, target.translationY)
+                        .putFloat(prefBaseX + suf, target.translationX)
+                        .putFloat(prefBaseY + suf, target.translationY)
                         .apply()
                     root.requestLayout()
                     true
@@ -274,6 +307,250 @@ class CddaImeService : InputMethodService() {
                 else -> false
             }
         }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeEditableKeyTouchListener(
+        mode: String,
+        index: Int,
+        getGroupViews: () -> List<TextView>,
+        getCurrentValue: () -> String,
+        onTap: () -> Unit
+    ): View.OnTouchListener {
+        var downRawX = 0f
+        var downRawY = 0f
+        var longPressed = false
+        var cancelled = false
+        var hoverTargetIdx = -1
+        val dp = resources.displayMetrics.density
+        val slop = 14f * dp
+        val loc = IntArray(2)
+
+        fun setHighlight(v: TextView?, active: Boolean, isTarget: Boolean = false) {
+            if (v == null) return
+            val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+            val alphaPct = prefs.getInt("alpha_pct", 55).coerceIn(15, 95)
+            val keyAlpha = (alphaPct * 255 / 100 + 25).coerceIn(45, 235)
+            v.background = GradientDrawable().apply {
+                setColor(
+                    when {
+                        active -> Color.argb(230, 120, 120, 120)
+                        isTarget -> Color.argb(210, 90, 90, 90)
+                        else -> Color.argb(keyAlpha, 48, 48, 48)
+                    }
+                )
+                if (active || isTarget) {
+                    setStroke((1.8f * dp).toInt(), Color.WHITE)
+                }
+                cornerRadius = 6f * dp
+            }
+        }
+
+        var longTask: Runnable? = null
+
+        return View.OnTouchListener { v, ev ->
+            val tv = v as TextView
+            val group = getGroupViews()
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    longPressed = false
+                    cancelled = false
+                    hoverTargetIdx = -1
+                    longTask = Runnable {
+                        longPressed = true
+                        tv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        setHighlight(tv, active = true)
+                    }
+                    mainHandler.postDelayed(longTask!!, 3000L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!longPressed) {
+                        if (abs(ev.rawX - downRawX) > slop || abs(ev.rawY - downRawY) > slop) {
+                            cancelled = true
+                            longTask?.let { mainHandler.removeCallbacks(it) }
+                        }
+                    } else {
+                        var found = -1
+                        for (i in group.indices) {
+                            val cand = group[i]
+                            if (cand.visibility != View.VISIBLE) continue
+                            cand.getLocationOnScreen(loc)
+                            if (ev.rawX >= loc[0] && ev.rawX <= loc[0] + cand.width &&
+                                ev.rawY >= loc[1] && ev.rawY <= loc[1] + cand.height
+                            ) {
+                                found = i
+                                break
+                            }
+                        }
+                        if (found != hoverTargetIdx) {
+                            if (hoverTargetIdx in group.indices && hoverTargetIdx != index) {
+                                setHighlight(group[hoverTargetIdx], active = false, isTarget = false)
+                            }
+                            hoverTargetIdx = found
+                            if (hoverTargetIdx in group.indices && hoverTargetIdx != index) {
+                                setHighlight(group[hoverTargetIdx], active = false, isTarget = true)
+                            }
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    longTask?.let { mainHandler.removeCallbacks(it) }
+                    if (longPressed) {
+                        setHighlight(tv, active = false)
+                        if (hoverTargetIdx in group.indices && hoverTargetIdx != index) {
+                            setHighlight(group[hoverTargetIdx], active = false)
+                            moveKeyPosition(mode, index, hoverTargetIdx)
+                        } else {
+                            openActionMenuForKey(mode, index, getCurrentValue())
+                        }
+                    } else if (!cancelled) {
+                        onTap()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    longTask?.let { mainHandler.removeCallbacks(it) }
+                    setHighlight(tv, active = false)
+                    if (hoverTargetIdx in group.indices) setHighlight(group[hoverTargetIdx], active = false)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun moveKeyPosition(mode: String, fromIdx: Int, toIdx: Int) {
+        val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+        if (mode == "full") {
+            val fromVal = prefs.getString("custom_$fromIdx", customDefaults[fromIdx]) ?: customDefaults[fromIdx]
+            val toVal = prefs.getString("custom_$toIdx", customDefaults[toIdx]) ?: customDefaults[toIdx]
+            prefs.edit()
+                .putString("custom_$fromIdx", toVal)
+                .putString("custom_$toIdx", fromVal)
+                .apply()
+            refreshKeys()
+            return
+        }
+        val listKey = if (mode == "left") "slim_left_list" else "slim_bottom_list"
+        val def = if (mode == "left") DEFAULT_LEFT_STR else DEFAULT_BOT_STR
+        val list = (prefs.getString(listKey, def) ?: def)
+            .trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
+        if (fromIdx in list.indices && toIdx in list.indices) {
+            val item = list.removeAt(fromIdx)
+            list.add(toIdx, item)
+            prefs.edit().putString(listKey, list.joinToString(" ")).apply()
+            reloadAfterEdit()
+        }
+    }
+
+    private fun openActionMenuForKey(mode: String, index: Int, value: String) {
+        pendingEditMode = mode
+        pendingEditIndex = index
+        pendingEditValue = value
+        actionTitleView?.text = "编辑按键：$value"
+        actionPopup?.visibility = View.VISIBLE
+        rootContainer?.post { rootContainer?.requestLayout() }
+    }
+
+    private fun buildActionPopup(
+        root: FrameLayout,
+        dp: Float,
+        px: (Int) -> Int
+    ) {
+        val ap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(px(14), px(12), px(14), px(12))
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.argb(235, 22, 22, 24))
+                cornerRadius = 10f * dp
+                setStroke(px(1), Color.argb(220, 140, 140, 140))
+            }
+        }
+        actionPopup = ap
+
+        val tvTitle = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, px(10))
+        }
+        actionTitleView = tvTitle
+        ap.addView(tvTitle)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun makeActionBtn(label: String, onClick: () -> Unit) = TextView(this).apply {
+            text = label
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(px(14), px(8), px(14), px(8))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(220, 56, 56, 60))
+                cornerRadius = 6f * dp
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                leftMargin = px(4)
+                rightMargin = px(4)
+            }
+            setOnClickListener {
+                ap.visibility = View.GONE
+                rootContainer?.requestLayout()
+                onClick()
+            }
+        }
+
+        btnRow.addView(makeActionBtn("修改") {
+            val i = Intent(this, EditKeyActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                putExtra("mode", pendingEditMode)
+                putExtra("index", pendingEditIndex)
+                putExtra("current", pendingEditValue)
+            }
+            startActivity(i)
+        })
+
+        btnRow.addView(makeActionBtn("删除") {
+            val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+            if (pendingEditMode == "full") {
+                if (pendingEditIndex in customDefaults.indices) {
+                    prefs.edit().putString("custom_$pendingEditIndex", "").apply()
+                }
+            } else {
+                val listKey = if (pendingEditMode == "left") "slim_left_list" else "slim_bottom_list"
+                val def = if (pendingEditMode == "left") DEFAULT_LEFT_STR else DEFAULT_BOT_STR
+                val list = (prefs.getString(listKey, def) ?: def)
+                    .trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
+                if (pendingEditIndex in list.indices) {
+                    list.removeAt(pendingEditIndex)
+                    prefs.edit().putString(listKey, list.joinToString(" ")).apply()
+                }
+            }
+            reloadAfterEdit()
+        })
+
+        btnRow.addView(makeActionBtn("取消") {})
+        ap.addView(btnRow)
+
+        root.addView(
+            ap,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -443,12 +720,23 @@ class CddaImeService : InputMethodService() {
                     leftMargin = px(2)
                     rightMargin = px(2)
                 }
-                setOnClickListener {
-                    val p = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
-                    val raw = p.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
-                    runCustomAction(raw)
-                }
             }
+            tv.setOnTouchListener(
+                makeEditableKeyTouchListener(
+                    mode = "full",
+                    index = i,
+                    getGroupViews = { customKeyViews },
+                    getCurrentValue = {
+                        val p = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+                        p.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
+                    },
+                    onTap = {
+                        val p = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+                        val raw = p.getString("custom_$i", customDefaults[i]) ?: customDefaults[i]
+                        runCustomAction(raw)
+                    }
+                )
+            )
             customKeyViews.add(tv)
             customRow.addView(tv)
         }
@@ -614,13 +902,8 @@ class CddaImeService : InputMethodService() {
         root.addView(panel, panelParams)
     }
 
-    private fun readKeyList(prefs: android.content.SharedPreferences, listKey: String, oldPrefix: String, oldCount: Int, fallback: String): List<String> {
-        val raw = prefs.getString(listKey, null) ?: run {
-            val migrated = (0 until oldCount).mapNotNull { i ->
-                prefs.getString("${oldPrefix}_$i", null)?.trim()?.takeIf { it.isNotEmpty() }
-            }
-            if (migrated.isNotEmpty()) migrated.joinToString(" ") else fallback
-        }
+    private fun readKeyList(prefs: android.content.SharedPreferences, listKey: String, fallback: String): List<String> {
+        val raw = prefs.getString(listKey, fallback) ?: fallback
         return raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
     }
 
@@ -652,9 +935,10 @@ class CddaImeService : InputMethodService() {
             else -> 12f * scaleF
         }
 
-        // ============ 1. 重建左侧栏 ============
+        // 1. 左侧栏
         lb.removeAllViews()
-        val leftKeys = readKeyList(prefs, "slim_left_list", "slim_left", 8, defaultLeftStr)
+        slimLeftBtnViews.clear()
+        val leftKeys = readKeyList(prefs, "slim_left_list", DEFAULT_LEFT_STR)
         val maxColHeight = (dm.heightPixels * 0.84f).toInt()
         val leftKeyW = spx(44)
         val leftKeyH = spx(30)
@@ -665,23 +949,23 @@ class CddaImeService : InputMethodService() {
         val leftDragListener = makeUniversalDragListener(root, lb, "left_tx", "left_ty")
         lb.setOnTouchListener(leftDragListener)
 
-        val leftCols = mutableListOf<MutableList<String>>()
-        var curCol = mutableListOf<String>()
+        val leftCols = mutableListOf<MutableList<Pair<Int, String>>>()
+        var curCol = mutableListOf<Pair<Int, String>>()
         var curH = leftHeaderH + px(12)
-        for (k in leftKeys) {
+        for ((idx, k) in leftKeys.withIndex()) {
             val need = leftKeyH + leftTopMargin
             if (curCol.isNotEmpty() && curH + need > maxColHeight) {
                 leftCols.add(curCol)
-                curCol = mutableListOf(k)
+                curCol = mutableListOf(idx to k)
                 curH = px(12) + need
             } else {
-                curCol.add(k)
+                curCol.add(idx to k)
                 curH += need
             }
         }
         leftCols.add(curCol)
 
-        for ((colIdx, colKeys) in leftCols.withIndex()) {
+        for ((colIdx, colItems) in leftCols.withIndex()) {
             val colLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -704,7 +988,7 @@ class CddaImeService : InputMethodService() {
                 colLayout.addView(btnToFull)
             }
 
-            for (k in colKeys) {
+            for ((keyIdx, k) in colItems) {
                 val tv = TextView(this).apply {
                     text = k
                     gravity = Gravity.CENTER
@@ -715,17 +999,27 @@ class CddaImeService : InputMethodService() {
                     layoutParams = LinearLayout.LayoutParams(leftKeyW, leftKeyH).apply {
                         topMargin = leftTopMargin
                     }
-                    setOnClickListener { runCustomAction(k) }
                 }
+                tv.setOnTouchListener(
+                    makeEditableKeyTouchListener(
+                        mode = "left",
+                        index = keyIdx,
+                        getGroupViews = { slimLeftBtnViews },
+                        getCurrentValue = { k },
+                        onTap = { runCustomAction(k) }
+                    )
+                )
+                slimLeftBtnViews.add(tv)
                 colLayout.addView(tv)
             }
             lb.addView(colLayout)
         }
 
-        // ============ 2. 重建底部栏（包含 123 数字弹窗触发键） ============
+        // 2. 底部栏
         bb.removeAllViews()
+        slimBotBtnViews.clear()
         btnSlimNumToggle = null
-        val botKeys = readKeyList(prefs, "slim_bottom_list", "slim_bottom", 12, defaultBotStr)
+        val botKeys = readKeyList(prefs, "slim_bottom_list", DEFAULT_BOT_STR)
         val maxRowWidth = (dm.widthPixels - px(28)).coerceAtLeast(px(200))
         val botKeyMinW = spx(34)
         val botKeyH = spx(34)
@@ -738,17 +1032,17 @@ class CddaImeService : InputMethodService() {
             return textW.coerceAtLeast(botKeyMinW)
         }
 
-        val botRows = mutableListOf<MutableList<String>>()
-        var curRow = mutableListOf<String>()
+        val botRows = mutableListOf<MutableList<Pair<Int, String>>>()
+        var curRow = mutableListOf<Pair<Int, String>>()
         var curW = botControlsW
-        for (k in botKeys) {
+        for ((idx, k) in botKeys.withIndex()) {
             val need = calcKeyWidth(k) + botSideMargin * 2
             if (curRow.isNotEmpty() && curW + need > maxRowWidth) {
                 botRows.add(curRow)
-                curRow = mutableListOf(k)
+                curRow = mutableListOf(idx to k)
                 curW = px(14) + need
             } else {
-                curRow.add(k)
+                curRow.add(idx to k)
                 curW += need
             }
         }
@@ -757,8 +1051,10 @@ class CddaImeService : InputMethodService() {
         val bottomDragListener = makeUniversalDragListener(root, bb, "bot_tx", "bot_ty")
         bb.setOnTouchListener(bottomDragListener)
 
+        val tempBotViews = MutableList<TextView?>(botKeys.size) { null }
+
         for (rowIdx in botRows.indices.reversed()) {
-            val rowKeys = botRows[rowIdx]
+            val rowItems = botRows[rowIdx]
             val rowLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -796,7 +1092,7 @@ class CddaImeService : InputMethodService() {
                 rowLayout.addView(bNum)
             }
 
-            for (k in rowKeys) {
+            for ((keyIdx, k) in rowItems) {
                 val kw = calcKeyWidth(k)
                 val tv = TextView(this).apply {
                     text = k
@@ -809,8 +1105,17 @@ class CddaImeService : InputMethodService() {
                         leftMargin = botSideMargin
                         rightMargin = botSideMargin
                     }
-                    setOnClickListener { runCustomAction(k) }
                 }
+                tv.setOnTouchListener(
+                    makeEditableKeyTouchListener(
+                        mode = "bottom",
+                        index = keyIdx,
+                        getGroupViews = { slimBotBtnViews },
+                        getCurrentValue = { k },
+                        onTap = { runCustomAction(k) }
+                    )
+                )
+                tempBotViews[keyIdx] = tv
                 rowLayout.addView(tv)
             }
 
@@ -826,6 +1131,10 @@ class CddaImeService : InputMethodService() {
                 rowLayout.addView(bHide)
             }
             bb.addView(rowLayout)
+        }
+
+        for (v in tempBotViews) {
+            if (v != null) slimBotBtnViews.add(v)
         }
     }
 
@@ -857,6 +1166,7 @@ class CddaImeService : InputMethodService() {
 
     private fun collapseToBall() {
         numpadPopupOpen = false
+        actionPopup?.visibility = View.GONE
         if (Settings.canDrawOverlays(this)) {
             getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
                 .edit().putBoolean("ball_mode", true).apply()
@@ -885,6 +1195,7 @@ class CddaImeService : InputMethodService() {
         super.onWindowHidden()
         numpadPopupOpen = false
         numpadPopup?.visibility = View.GONE
+        actionPopup?.visibility = View.GONE
         val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
         if (Settings.canDrawOverlays(this) && prefs.getBoolean("ball_mode", false)) {
             FloatingSwitcherService.sendAction(this, FloatingSwitcherService.ACTION_SHOW_BALL)
@@ -930,13 +1241,14 @@ class CddaImeService : InputMethodService() {
             }
         }
 
-        val np = numpadPopup
-        if (np != null && np.visibility == View.VISIBLE && np.width > 0) {
-            np.getLocationInWindow(loc)
-            outInsets.touchableRegion.op(
-                loc[0], loc[1], loc[0] + np.width, loc[1] + np.height,
-                Region.Op.UNION
-            )
+        for (pop in listOfNotNull(numpadPopup, actionPopup)) {
+            if (pop.visibility == View.VISIBLE && pop.width > 0) {
+                pop.getLocationInWindow(loc)
+                outInsets.touchableRegion.op(
+                    loc[0], loc[1], loc[0] + pop.width, loc[1] + pop.height,
+                    Region.Op.UNION
+                )
+            }
         }
     }
 
@@ -996,15 +1308,16 @@ class CddaImeService : InputMethodService() {
         bb.visibility = if (cddaSlimMode) View.VISIBLE else View.GONE
         np.visibility = if (numpadPopupOpen) View.VISIBLE else View.GONE
 
+        val suf = orientSuffix()
         root.post {
-            fun clampView(v: View, kx: String, ky: String) {
+            fun clampView(v: View, bx: String, by: String) {
                 if (v.visibility != View.VISIBLE || v.width <= 0) return
                 val minTx = -v.left.toFloat()
                 val maxTx = (root.width - v.right).toFloat().coerceAtLeast(minTx)
                 val minTy = -v.top.toFloat()
                 val maxTy = (root.height - v.bottom).toFloat().coerceAtLeast(minTy)
-                v.translationX = prefs.getFloat(kx, 0f).coerceIn(minTx, maxTx)
-                v.translationY = prefs.getFloat(ky, 0f).coerceIn(minTy, maxTy)
+                v.translationX = prefs.getFloat(bx + suf, 0f).coerceIn(minTx, maxTx)
+                v.translationY = prefs.getFloat(by + suf, 0f).coerceIn(minTy, maxTy)
             }
             clampView(panel, "pos_tx", "pos_ty")
             clampView(lb, "left_tx", "left_ty")
@@ -1101,7 +1414,32 @@ class CddaImeService : InputMethodService() {
     private fun runCustomAction(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return
-        when (trimmed.lowercase()) {
+
+        // 检查是否命中自定义宏
+        val prefs = getSharedPreferences("cdda_ime_prefs", Context.MODE_PRIVATE)
+        val macroObj = try {
+            JSONObject(prefs.getString("macros_json", "{}") ?: "{}")
+        } catch (_: Exception) {
+            null
+        }
+        if (macroObj != null && macroObj.has(trimmed)) {
+            val seqStr = macroObj.optString(trimmed, "").trim()
+            val steps = seqStr.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            for ((idx, step) in steps.withIndex()) {
+                if (idx == 0) {
+                    executeSingleKey(step)
+                } else {
+                    mainHandler.postDelayed({ executeSingleKey(step) }, idx * 45L)
+                }
+            }
+            return
+        }
+
+        executeSingleKey(trimmed)
+    }
+
+    private fun executeSingleKey(token: String) {
+        when (token.lowercase()) {
             "123", "数字" -> setNumpadPopupOpen(!numpadPopupOpen)
             "esc", "escape" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_ESCAPE)
             "tab" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB)
@@ -1116,7 +1454,7 @@ class CddaImeService : InputMethodService() {
             "left", "←" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
             "right", "→" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
             else -> {
-                for (ch in trimmed) {
+                for (ch in token) {
                     sendChar(ch)
                 }
             }
