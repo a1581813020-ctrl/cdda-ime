@@ -4,5 +4,4 @@
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault"
     android:canRetrieveWindowContent="false"
-    android:description="自动记住每个App最后使用的输入法，在切换App时自动切回"
     android:notificationTimeout="120" />
